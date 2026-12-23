@@ -126,6 +126,50 @@ DFLASH_ADAPTIVE=1 ... -dflash_n_draft 15                     # opt-in adaptive d
 - `muse-inference/packaging/xpu/bench_stats.sh`, `bench_cycle.sh`, `check_greedy.py`, `compare_logits.py`, `accuracy_suite.py`: benchmark, per-cycle metrics, and logit-level accuracy tools
 - `muse-inference/docs/xe2.md`: full findings, profiles, failed hypotheses (including AOT `frexpf` failure), remaining work
 
+## B60 long-context and prefill optimization (Phase 4–6)
+
+This fork also carries an additional B60 optimization patch set (Phase 4–6). It enables oneDNN
+(`GGML_SYCL_DNN=ON`), adds W8A8 prefill GEMM, fused Gate+Up/SwiGLU, sliding-window ring span
+handling, and Q4_1 KV dequantization improvements.
+
+### Benchmark results
+
+- **Long-context needle-in-a-haystack**: 91,525-token context, 6 queries on average:
+  **1,002.9 tok/s prefill (91.27 s)** and **38.5 tok/s decode**, 6/6 answers correct,
+  VRAM 21,429 MiB flat. DFlash2 enabled.
+- **Throughput benchmark (llama-benchy 0.4.0)**: Muse Glimmer 1.5 30B `native-int4` with
+  DFlash2 (`n_draft=7`), `q4_1` KV, `max_context=98304`, `max_sessions=4`,
+  `prefix_cache_entries=2`. Each cell is the mean of 3 runs with prompt caching disabled
+  (`--no-cache`) and `reasoning_effort=low`. PP = prompt-processing throughput, TG =
+  token-generation throughput (tok/s).
+
+> **Note:** These Phase 4–6 benchmarks were measured with `n_draft=7`. Upstream round 3 later
+> made `n_draft=15` the engine default, which further improves decode throughput; the prefill and
+> long-context improvements in this patch set are independent of draft length.
+
+| PP tokens | TG tokens | Concurrency | PP tok/s | TG tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 128 | 1 | 344.1 | 126.9 |
+| 128 | 128 | 2 | 304.4 | 192.5 |
+| 128 | 128 | 4 | 489.7 | 250.4 |
+| 128 | 256 | 1 | 341.5 | 99.3 |
+| 128 | 256 | 2 | 304.6 | 160.4 |
+| 128 | 256 | 4 | 485.3 | 211.2 |
+| 1024 | 128 | 1 | 1,123.7 | 130.4 |
+| 1024 | 128 | 2 | 1,214.7 | 197.0 |
+| 1024 | 128 | 4 | 1,179.9 | 279.3 |
+| 1024 | 256 | 1 | 1,139.5 | 126.3 |
+| 1024 | 256 | 2 | 1,240.1 | 195.3 |
+| 1024 | 256 | 4 | 1,185.3 | 271.0 |
+
+Mean TG across all 12 cells: **186.67 tok/s**. By concurrency: C1 **120.71**, C2 **186.33**,
+C4 **252.98 tok/s**. Best cell: 1,024 PP / 128 TG / 4 concurrent requests, **279.27 tok/s**.
+
+- **Quality suite**: 189/195 (JSON 60/60, tool calls 42/45, arithmetic 45/45,
+  summarization 15/15, proofreading 27/30). W8A8=0/1 greedy output is byte-identical.
+
+See `muse-inference/docs/xe2-b60-phase6.md` for details, configuration, and limits.
+
 ## Status
 
 Native engine and runner binary only. Python wrapper, wheel and catalog integration for an `xpu` variant are not done.

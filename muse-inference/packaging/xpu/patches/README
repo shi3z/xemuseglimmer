@@ -8,3 +8,7 @@ executorch/0002: diagnostics, inert unless set: SPEC_TIMING=1 (host phase timers
       and LOGIT_DUMP=<file> (full logit rows of every plain decode and verify, for packaging/xpu/compare_logits.py).
 executorch/0003: opt-in adaptive draft length (DFLASH_ADAPTIVE=1; DFLASH_ALT=7,15 forces alternation to measure the shape-change cost)
       and, under SPEC_TIMING, the n:k accept histogram and verify ms by n. Inert unless set.
+0003: B60 Phase 4-6 SYCL optimizations: oneDNN W8A8 prefill GEMM, fused Gate+Up/SwiGLU, Q4_1 KV dequant,
+      attention mask and kernel reductions. Requires oneDNN (GGML_SYCL_DNN=ON).
+executorch/0004: B60 Phase 4-6 ExecuTorch optimizations: sliding-window ring active-span handling,
+      cache/prefix-cache fixes, DFlash2/serving integration, and tests. See docs/xe2-b60-phase6.md.
