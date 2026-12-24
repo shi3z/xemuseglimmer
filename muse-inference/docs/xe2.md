@@ -573,3 +573,21 @@ The library-GEMM route converted the f32 activations to f16 for every matmul (16
 - Speed (chunk 2048, plain, warm, 3 runs each, spread < 0.5 %): 1,942 tokens 2637 -> 2583 ms (-2.0 %), 6,941 tokens 10637 -> 10520 ms (-1.1 %); peak VRAM unchanged (+ one activation-sized buffer, max ~80 MB).
 - The saving is below the 3 % estimate: not every shared input is adjacent in the graph, and the single slot catches only back-to-back reuse.
 Data: `docs/data/xe2_round4/pf_cvt_{off,on}.jsonl`. The patch also carries the earlier undocumented diagnostic knobs (`GGML_SYCL_SHAPE_LOG`, `GGML_SYCL_XMX_GRF`).
+
+## Round 5: attention (flash-attn via oneMKL GEMMs, `fattn-mkl.cpp`) - measured breakdown, one failed knob
+At chunk 2048, 6,941 tokens, the `mkl_fa_*` kernels are 1597 ms (15.7 % of GPU time); of that 1341 ms (84 %) is `mkl_fa_online_softmax_chunk` (1456 launches, 0.92 ms each),
+157 ms `normalize_head`, 50 ms `pack_q`. The Q*K^T and P*V GEMMs of the attention are oneMKL calls counted in the "library GEMM" bucket, so the true attention share is higher than 15.7 %
+(not separated here). The softmax kernel reads the f32 scores twice (max pass, exp pass) and the f16 mask twice per element, and writes f16 probabilities.
+
+**Failed hypothesis: query-tile size** (`GGML_SYCL_MKL_FA_Q_TILE`, default 8192 rows = one tile), so that the score buffer fits the cache. Median TTFT in ms (plain, chunk 2048):
+| tile | 1,942 tok | 6,941 tok | 14,478 tok |
+|---|---|---|---|
+| 64 | 3402 | 14415 | 42399 |
+| 128 | 2747 | 11105 | 28600 |
+| 256 | 2617 | 10360 | 26253 |
+| 8192 (default) | 2593 | 10545 | 25963 |
+256 is -1.8 % at 7k but +0.9 % at 2k and +1.1 % at 14k; smaller tiles lose to launch overhead. No setting wins across lengths -> default kept.
+
+**Remaining attention lever (not implemented, estimate):** the kernel computes the full rectangle of every (query tile x KV chunk) and applies the mask; it never skips masked tiles. For causal prefill at chunk 2048 the fully masked
+part is about 20 % of the score elements over a 7k-token prompt (geometry: half of each diagonal 2048x2048 block over the total area), more for sliding-window layers (window sizes not read out here). Skipping needs the tile's key range from the caller
+(a host-side hint with the causal/window structure; the mask itself lives on the device and reading it would synchronise), i.e. an op-level change, so I stopped here. The 20 % is a geometric estimate, not a measurement.
