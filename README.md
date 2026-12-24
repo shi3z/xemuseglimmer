@@ -136,7 +136,7 @@ Tested and not adopted: wider fused range (+8 % for 81-192-row prompts only), a 
 needs a fused kernel about twice as efficient as today's or a larger exported chunk; 2000 tok/s exceeds the fp16 peak. Details, graphs
 and raw data: `muse-inference/docs/xe2.md` (sections 4.x), `muse-inference/docs/img/xe2_round4/`, `muse-inference/docs/data/xe2_round4/`.
 
-Round 5: lifting the chunk cap to 2048 rows (`MUSE_MAX_STEP_TOKENS=2048`) raises prefill by 9-20 % (733 tok/s at 2k tokens, outputs and DFlash acceptance unchanged); the existing prefix cache (`-prefix_cache_entries 4 -prefix_checkpoint_prompt_end every`) cuts TTFT of a 3.6k-token conversation turn from 5 s to 0.05-0.5 s. Details in `muse-inference/docs/xe2.md` (Round 5).
+Round 5 result (warm prefill, 2k / 7k / 14k tokens): 609 -> 751, 561 -> 658, 485 -> 556 tok/s (x1.15-1.23), decode unchanged (plain 24.6, DFlash 69 tok/s on the test prompt). Recommended: `MUSE_WARMUP=1 MUSE_MAX_STEP_TOKENS=2048 -prefix_cache_entries 4 -prefix_checkpoint_prompt_end every`. The 1000 tok/s prefill target was not reached. Lifting the chunk cap to 2048 rows (`MUSE_MAX_STEP_TOKENS=2048`) raises prefill by 9-20 % (733 tok/s at 2k tokens, outputs and DFlash acceptance unchanged); the existing prefix cache (`-prefix_cache_entries 4 -prefix_checkpoint_prompt_end every`) cuts TTFT of a 3.6k-token conversation turn from 5 s to 0.05-0.5 s. Details in `muse-inference/docs/xe2.md` (Round 5).
 
 ## Status
 

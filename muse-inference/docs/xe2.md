@@ -591,3 +591,17 @@ At chunk 2048, 6,941 tokens, the `mkl_fa_*` kernels are 1597 ms (15.7 % of GPU t
 **Remaining attention lever (not implemented, estimate):** the kernel computes the full rectangle of every (query tile x KV chunk) and applies the mask; it never skips masked tiles. For causal prefill at chunk 2048 the fully masked
 part is about 20 % of the score elements over a 7k-token prompt (geometry: half of each diagonal 2048x2048 block over the total area), more for sliding-window layers (window sizes not read out here). Skipping needs the tile's key range from the caller
 (a host-side hint with the causal/window structure; the mask itself lives on the device and reading it would synchronise), i.e. an op-level change, so I stopped here. The 20 % is a geometric estimate, not a measurement.
+
+## Round 5 summary: final configuration, before vs after (warm, same process, median of 3; 1 run at 16k)
+"Before" = the package's chunk (511 rows), no activation-convert cache; "after" = `MUSE_MAX_STEP_TOKENS=2048` + convert cache (default on). Both with the start-up warm-up for the warm numbers.
+| prompt tokens | plain before -> after (tok/s) | DFlash before -> after (tok/s) | peak VRAM after plain / DFlash (GiB) |
+|---|---|---|---|
+| 509 | 674 -> 676 (x1.00) | 644 -> 658 (x1.02) | 15.9 / 19.0 |
+| 1,942 | 609 -> 751 (x1.23) | 582 -> 711 (x1.22) | 16.2 / 19.6 |
+| 6,941 | 561 -> 658 (x1.17) | 542 -> 633 (x1.17) | 16.7 / 20.0 |
+| 14,478 | 485 -> 556 (x1.15) | 471 -> 534 (x1.13) | 17.4 / 20.8 |
+TTFT: 1,942 tokens 3.19 s -> 2.59 s; 6,941 tokens 12.4 s -> 10.5 s. A 509-token prompt does not gain (it is a single chunk of 507 + 2 rows in both).
+The first request of a process: 2975 ms -> 61 ms (16-token prompt) with the start-up warm-up; follow-up turns of a conversation 5 s -> 0.05-0.5 s with the prefix cache (separate from the table above).
+**Decode unchanged** (code prompt, greedy, 200 tokens, 3 runs): plain 24.59-24.61, DFlash n=15 69.17-69.27 tok/s; plain with each knob switched off separately: 24.58-24.70 (default, chunk 2048, no convert cache, no warm-up), i.e. no effect beyond run-to-run noise (+-0.3 %).
+Target of 1000 tok/s **not reached**: best measured 751 tok/s at 2k tokens, falling to 556 at 14k because attention grows with context; the 2000 tok/s target exceeds the fp16 peak (see 4.5).
+Recommended settings: `MUSE_WARMUP=1 MUSE_MAX_STEP_TOKENS=2048 -prefix_cache_entries 4 -prefix_checkpoint_prompt_end every`.
