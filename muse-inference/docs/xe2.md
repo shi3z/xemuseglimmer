@@ -532,3 +532,13 @@ Expected acceptance of a token is therefore p_target(draft token) after temperat
 distributions), not an implementation bug, and no change to the target distribution is involved.
 Not done: a distribution-level measurement (log p_target(draft token) at verify and compare with the measured acceptance), and any alternative acceptance rule. Standard rejection sampling with a *sampled* draft would raise acceptance to
 sum_x min(p, q) but needs the draft distribution q, changes the seed-to-output mapping, and is a re-implementation, which is out of scope.
+
+### Prefix-cache VRAM (7 requests of ~3.6k tokens, chunk 2048, `packaging/xpu/prefix_cache_vram.py`)
+| config | peak VRAM (GiB) |
+|---|---|
+| cache off | 16.68 |
+| cache on (every prompt end, 4 entries) | 17.32 (+0.64) |
+| cache on + DFlash | 20.74 |
+| cache on, `-max_session_tokens` 32768 instead of 8192 | 17.32 (same; the cost follows the stored tokens, not the cap) |
+All 7 requests completed in each run. Four snapshots of 3.6k tokens cost 0.64 GiB, so ~45 KB per cached token; a full 32k-token snapshot would be ~1.4 GiB. Fits 24 GiB with DFlash.
+Measured with one prompt length only; the per-token figure is derived from it.
