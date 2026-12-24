@@ -1,0 +1,37 @@
+--- a/ggml/src/ggml-sycl/esimd.hpp
++++ b/ggml/src/ggml-sycl/esimd.hpp
+@@ -597,6 +597,16 @@
+ // type supplies its loads and unpack as a traits struct.
+ //
+ using sycl::ext::intel::esimd::simd;
++// Tile width from which Q4_K / Q6_K take the large (256) register file; wider tiles halve the resident threads.
++// Measured on Arc Pro B60: the small file (128) is faster for every tile up to 16 columns (verify of 1..15 drafted
++// tokens and the 16 row DFlash draft block): 8 columns -3.6 ms, 16 columns -0.6 ms per verify, results bit-identical.
++// 32 and 64 columns keep the large file.
++#ifndef GGML_SYCL_XMX_NCW_Q4K
++#    define GGML_SYCL_XMX_NCW_Q4K 17
++#endif
++#ifndef GGML_SYCL_XMX_NCW_Q6K
++#    define GGML_SYCL_XMX_NCW_Q6K 17
++#endif
+ constexpr int XMX_ROWS        = 16;  // weight rows per thread (DPAS N)
+ constexpr int XMX_CHUNK       = 64;  // widest single launch, more columns run as repeated launches
+ constexpr int XMX_FUSED_CHUNK = GGML_SYCL_XMX_GLU_MAX_COLS;  // widest launch of the fused gate and up kernel
+@@ -701,7 +711,7 @@
+ }
+ 
+ // Q6_K reorder layout: [ql: nb*128] [qh: nb*64] [scales int8: nb*16] [d: nb*2]
+-template <bool SR> struct xmx_traits_q6_k : xmx_traits_base<SR, 7, xmx_scale_kind::split> {
++template <bool SR> struct xmx_traits_q6_k : xmx_traits_base<SR, GGML_SYCL_XMX_NCW_Q6K, xmx_scale_kind::split> {
+     struct ctx : xmx_ctx_base {
+         const uint8_t *    ql;
+         const uint8_t *    qh;
+@@ -839,7 +849,7 @@
+ // Q4_K and Q5_K (QH) reorder layout: [qs: nb*128] ([qh: nb*32]) [scales: nb*12] [dm: nb*4]
+ // group j of 32: nibble of qs byte 32*(j/2)+l (low for even j), Q5_K adds 16 * bit j of qh[l]
+ // value is dall * sc_j * q - dmin * m_j, one scale and one min per group
+-template <bool QH, bool SR> struct xmx_traits_q45_k : xmx_traits_base<SR, QH ? 16 : 7, xmx_scale_kind::min> {
++template <bool QH, bool SR> struct xmx_traits_q45_k : xmx_traits_base<SR, QH ? 16 : GGML_SYCL_XMX_NCW_Q4K, xmx_scale_kind::min> {
+     struct ctx : xmx_ctx_base {
+         const uint8_t *    qs;
+         const uint8_t *    qh;

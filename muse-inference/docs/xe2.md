@@ -334,3 +334,102 @@ Verify (45-50 ms of device time per cycle, weight-bandwidth bound at 8-16 column
 Next experiments in order of expected size: shape-stable verify graphs (4-6 ms per shape change, only matters for adaptive), larger draft block (needs a new draft: out of scope here), draft-side fusion (<=2 ms).
 
 Final-binary check after reverting the KS16 experiment: code, 3 runs, n=7 81.5 tok/s, n=15 96.0 tok/s (consistent with the sweep).
+
+# Round 4: Decode cleanup and Prefill baseline
+
+All numbers: one Arc Pro B60 (`sycl:1`), Muse-Glimmer-1.5-30B native-int4 (Q4_K, 15.7 GB), oneAPI 2026.2, JIT build.
+Raw data: `docs/data/xe2_round4/`; graphs: `docs/img/xe2_round4/` (PNG+SVG).
+
+## 4.1 Decode / verify (adopted)
+- **Shape-change cost.** With `max_cached_graphs=1` a verify-shape change costs `build_graph` + scheduler grow (~1.9 ms/call
+  averaged) plus `activate` (reserve 0.64 + alloc_graph 0.35 ms per activation); GPU time is unchanged. `GGML_MAX_CACHED_GRAPHS=4`
+  removes most of it (+4 ms -> +1.4 ms per switch), E2E +0.3-0.8 %, VRAM unchanged. A fixed physical shape (padding n=7 to 16 rows)
+  costs ~6 ms per verify, more than the switch itself, so it was rejected by the micro-benchmark and not implemented.
+- **Verify kernel breakdown (n=7, 8 rows, 43.3 ms device):** XMX GEMM 36.6 ms (365 launches, ~429 GB/s = 94 % of 456 GB/s), memcpy 2.0,
+  props kernel 1.45, quantize_row_q8_1 1.0, rms_norm 0.9, flash-attn only 0.09. 8 rows are at the bandwidth floor.
+- **`nc_wide` 7 -> 17 (patch 0003, adopted).** Q4_K/Q6_K used the large GRF (256) from NC=7, which is slower for 8-16 columns.
+  Verify n=7: 48.2 -> 44.6 ms, n=15: 54.4 -> 53.8 ms; E2E at n=7 +6.7..7.7 %, at n=15 +1.8..2.6 %; plain decode unchanged;
+  accuracy bit-identical (n=7: 99.378 % top-1, KL 3.99e-4; n=15: 99.087 %, KL 2.25e-4).
+- **Freeze after K cycles:** NL +20 %, code +0.7 %, but math -11 % and JSON -8 % (locks in an early bad choice) -> not adopted.
+- **3.05 max-abs-error outlier:** not reproducible (timing-dependent controller). Forced cycling over all tile widths (~1,100 teacher-forced
+  rows): mean error 0.24-0.28 at every width, per-width max 0.44-1.51, worst rows are low-probability tokens. Heavy tail of one distribution,
+  not tied to a width or kernel; no single op isolated. Not measured: per-layer hidden-state comparison, sampling (t=1.0) check at the new defaults.
+
+## 4.2 Prefill baseline (warm, one process, greedy)
+Prompt = slices of ExecuTorch markdown docs; token counts from the engine's `[stats]`; TTFT = engine `prefill_ms`. Median of 3 runs
+(1 run at >= 16384). Scheduler chunk is 507 rows (`max_step_tokens` = 511 from the exported graph, minus 4 decode rows).
+
+| prompt tokens | plain tok/s | TTFT (s) | DFlash on tok/s | peak VRAM plain / DFlash (GiB) |
+|---|---|---|---|---|
+| 147 | 375 | 0.39 | 364 | 15.9 / 18.8 |
+| 509 | 653 | 0.78 | 621 | 15.9 / 18.8 |
+| 976 | 604 | 1.62 | 576 | 16.0 / 18.9 |
+| 1,942 | 605 | 3.21 | 579 | 16.1 / 19.1 |
+| 3,694 | 591 | 6.25 | 571 | 16.1 / 19.1 |
+| 6,941 | 565 | 12.3 | 547 | 16.4 / 19.4 |
+| 14,478 | 491 | 29.5 | 475 | 17.1 / 20.2 |
+| 29,719 | 386 | 77.0 | 375 | 18.4 / 21.9 |
+| 60,756 | 264 | 230 | out of memory (no result) | 20.8 / - |
+
+Not measured at the requested 65,536 exactly (prompt came to 60,756 tokens); 128-token prompts were 147 tokens.
+DFlash costs 3-4 % of prefill (draft model prefill) and ~3 GiB VRAM.
+
+### Cold vs warm
+The first request of a process pays 2.9 s of Level Zero `zeModuleCreate` (unitrace: 16 calls, 3.5 s total, three modules of 0.9-1.3 s each; all
+other host API time is < 0.2 s of the 2.9 s). It recurs in every process even though `~/.cache/neo_compiler_cache` is populated (no new cache file is
+written), and `SYCL_CACHE_PERSISTENT=1` segfaults the runner, so no cache fix was attempted (out of scope). Adopted: **start-up warm-up**
+(`MUSE_WARMUP=1`, patch 0005): one 8-token generation on a scratch ~400-token prompt before serving. First request of a 16-token prompt:
+2975 ms -> 61 ms TTFT; warm-up itself costs ~4.1 s once at server start. A first process-level run after rebuilding libggml-sycl pays a further 20-30 s JIT.
+The warm-up prompt must exceed the largest fused width (80) so the library GEMM modules are also created, else the first long prompt pays ~0.7 s.
+
+### Where a 507-row chunk goes (unitrace, 935-token prompt, GPU busy 1477 ms of 1593 ms TTFT)
+| part | ms | share |
+|---|---|---|
+| library FP16 GEMM (oneMKL) | 730 | 49 % |
+| Q4_K -> FP16 dequantisation | 345 | 23 % |
+| other kernels (rope, norms, copies, ...) | 163 | 11 % |
+| flash attention | 125 | 8.5 % |
+| f32 -> f16 activation convert | 72 | 5 % |
+| fused XMX (tail chunks, lm_head, GLU) | 41 | 3 % |
+
+The library GEMM alone runs ~71 TFLOPS effective (56 GFLOP/token), close to the fp16 DPAS peak (~96), so it is not the problem. The loss is
+the per-call dequantisation: 15.7 GB read + 31 GB written per chunk at 272 GB/s (60 % of 456 GB/s), about 172 ms per chunk, independent of chunk
+rows. That is why throughput is ~600 tok/s at 1-4 chunks and why a larger chunk would help: the exported graph caps it at 511.
+Long context: attention grows; 60k tokens runs at 264 tok/s.
+
+## 4.3 Wide-batch GEMM micro-benchmark (`bench/wide_gemm_bench.cpp`, `bench/wide_gemm_sweep.py`)
+Effective TFLOPS = 2*K*M*N / median time (15 reps), including dequantisation for the library path. Shapes from the real model
+(K x M: 6656x19968 FFN up/gate, 19968x6656 FFN down, 6656x4096 attention). Q6_K is benchmarked at the same shapes for generality only: the
+shape log shows every weight of this model is Q4_K.
+
+Q4_K, 6656x19968 (TFLOPS):
+
+| N | 8 | 16 | 32 | 64 | 80 | 96 | 128 | 192 | 256 | 512 | 1024 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| library (FP16 expansion + GEMM) | 10.4 | 19.8 | 29.9 | 28.9 | 26.6 | 16.3 | 21.5 | 31.4 | 38.7 | 55.7 | 67.5 |
+| fused, default GRF | 10.4 | 19.7 | 29.9 | 28.8 | 26.6 | 29.5 | 29.0 | 28.8 | 28.7 | 28.6 | 28.2 |
+| fused, Small GRF (128) | 10.3 | 19.7 | 21.4 | 7.8 | 8.9 | 9.8 | 7.8 | 7.8 | 7.7 | 7.6 | 7.4 |
+| fused, Large GRF (256) | 8.9 | 18.5 | 29.8 | 29.1 | 26.3 | 29.6 | 29.0 | 28.8 | 28.8 | 28.5 | 28.1 |
+| 32-col mul_mats, Large GRF | 8.9 | 18.4 | 29.8 | 30.4 | 27.1 | 30.5 | 30.5 | 30.5 | 30.3 | 30.1 | - |
+
+Q6_K behaves the same at 7-13 % lower values (e.g. N=512 library 48.6, fused 26.7; N=1024 library 61.6). FFN down and attention shapes: fused 25 / 24 TFLOPS flat, library 57 / 53 at N=1024.
+
+Findings:
+- Small GRF is only right for N <= 16 (it matches Large GRF there and is better at N=8: 10.4 vs 8.9); from N=32 the 128-GRF tile spills and drops to 7-8 TFLOPS. This confirms the nc_wide choice (<= 16).
+- The fused int8-DPAS kernel saturates at ~29 TFLOPS regardless of N. Splitting N into 32-column mul_mats (weights re-read ceil(N/32) times) with the Large GRF is within +5 %, and splitting with Small GRF is far worse (-25 %), so re-read traffic is not what limits it: the kernel is bound by its per-group dequant/scale ALU work and DPAS issue, not by weight bandwidth (a 64-column launch re-reads weights only N/64 times, at 29 TFLOPS that is < 50 GB/s).
+- Crossover fused vs library: N = 80-190 (fused wins by up to 1.8x at N=96: 29.5 vs 16.3); N >= ~200 the library wins, reaching 2x at N=512.
+- The library path **at the real chunk size 507 already runs 55 TFLOPS in the micro-benchmark; a fused kernel must beat that**, i.e. roughly double the current fused kernel, which a "minimal" change to tile width, GRF or N-splitting cannot do.
+
+## 4.4 Hypotheses tested on the real model
+| hypothesis | result | decision |
+|---|---|---|
+| Raise `GGML_SYCL_XMX_MAX_COLS` 80 -> 192/256 (fused for N=81..192) | 147-token prompt 440 -> 406 ms (-8 %); 262/509/1942-token prompts unchanged (their chunks are > 192 rows) | small win, only for 81-192-row chunks; not made the default (a long prompt gains nothing); available via the env var |
+| Wide Q4_K dequant kernel (16-byte loads, 32-byte stores, 8 items/block, no barrier, bit-identical arithmetic) | 509 tokens 755 -> 879 ms (+16 %), 1942 tokens 3194 -> 3652 ms (+14 %) | rejected, code removed |
+| Start-up warm-up | first-request TTFT 2975 -> 61 ms | adopted (`MUSE_WARMUP=1`) |
+
+## 4.5 Feasibility of the 1000 tok/s target (from measured numbers)
+- Per token 56 GFLOP; 1000 tok/s = 56 TFLOPS end to end. GEMM alone already delivers ~71 TFLOPS, but dequantisation (23 %), attention (8.5 %), convert (5 %) and other kernels (11 %) bring the end-to-end figure to ~36 TFLOPS (605 tok/s).
+- Upper bounds for what is left: dequant at 85 % of bandwidth would save ~100 ms of 1593 (+7 %); eliminating the per-chunk dequant altogether (fused kernel at the library's 55-70 TFLOPS) or chunks of 1024 rows (library GEMM 67 TFLOPS, dequant amortised over twice the rows) would reach roughly 850-1000 tok/s. Both need either a new int8-DPAS wide kernel with about twice today's efficiency or re-exporting the graph with a larger `max_step_tokens`; neither is a minimal change. 2000 tok/s would need ~112 TFLOPS, above the fp16 peak (~96), so only int8 DPAS could reach it and I consider it unlikely without lower-precision activations.
+- Not done in this round: chunk-size sweep (the chunk is fixed by the exported graph, the sweep was approximated by the N sweep above), integer-DPAS feasibility analysis (the existing fused kernel already uses int8 DPAS with Q8_1 activations; the open question is its ALU bound, not a missing instruction), prefix cache, Q6_K on the real model, GRF/spill counters (not obtainable from unitrace here; inferred from the Small-GRF cliff), accuracy re-test with sampling.
+
+Reproduce: `bench/wide_gemm_sweep.py`, `prefill_bench.py` (needs patches 0004/0005), `prefill_plots.py`.

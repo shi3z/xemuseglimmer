@@ -126,6 +126,16 @@ DFLASH_ADAPTIVE=1 ... -dflash_n_draft 15                     # opt-in adaptive d
 - `muse-inference/packaging/xpu/bench_stats.sh`, `bench_cycle.sh`, `check_greedy.py`, `compare_logits.py`, `accuracy_suite.py`: benchmark, per-cycle metrics, and logit-level accuracy tools
 - `muse-inference/docs/xe2.md`: full findings, profiles, failed hypotheses (including AOT `frexpf` failure), remaining work
 
+## Round 4: prefill baseline and wide-batch GEMM
+
+Warm prefill is ~600 tok/s (650 at 509 tokens, 491 at 14k, 264 at 60k; 3-4 % lower with DFlash). Time to first token of the first
+request of a process was 2.9 s (Level Zero module creation); a start-up warm-up (`MUSE_WARMUP=1`) brings it to 61 ms.
+Inside a 507-row chunk the library FP16 GEMM runs ~71 TFLOPS (49 % of GPU time) and the per-call Q4_K -> FP16 dequantisation costs
+23 % (60 % of memory bandwidth). The fused int8-DPAS kernel saturates at ~29 TFLOPS for any N, so it only beats the library path for N = 80-190.
+Tested and not adopted: wider fused range (+8 % for 81-192-row prompts only), a wide dequant kernel (+14-16 % slower). The 1000 tok/s target
+needs a fused kernel about twice as efficient as today's or a larger exported chunk; 2000 tok/s exceeds the fp16 peak. Details, graphs
+and raw data: `muse-inference/docs/xe2.md` (sections 4.x), `muse-inference/docs/img/xe2_round4/`, `muse-inference/docs/data/xe2_round4/`.
+
 ## Status
 
 Native engine and runner binary only. Python wrapper, wheel and catalog integration for an `xpu` variant are not done.

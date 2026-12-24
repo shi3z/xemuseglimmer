@@ -1,0 +1,131 @@
+--- a/backends/native/runtime/engine/ggml/GgmlExecutor.cpp
++++ b/backends/native/runtime/engine/ggml/GgmlExecutor.cpp
+@@ -527,10 +527,15 @@
+         }
+         release_allocation();
+       } else {
++        const auto t_cg = std::chrono::steady_clock::now();
+         CachedGraph& cached = cached_graph();
++        if (rd().on) { rd().cache += rms(t_cg); }
+         step = prepare_offgraph(cached.instance);
+         try {
++          const auto t_ac = std::chrono::steady_clock::now();
++          const bool was_active = state_.allocated == cached.instance.graph;
+           activate(cached.instance);
++          if (rd().on) { rd().act += rms(t_ac); if (!was_active) ++rd().acts; }
+           run(cached.instance);
+         } catch (...) {
+           release_allocation();
+@@ -610,9 +615,11 @@
+       }
+       cached_graphs_.erase(cached_graphs_.begin());
+     }
++    const auto t_bg = std::chrono::steady_clock::now();
+     GraphInstance instance = build_graph(host_key);
+     check_host_integers(instance);
+     grow_scheduler(scheduler_size(instance));
++    if (rd().on) { rd().build += rms(t_bg); ++rd().builds; }
+     CachedGraph cached{.host_key = host_key, .instance = std::move(instance)};
+     for (const InputSlot& input : inputs_) {
+       cached.input_sizes.push_back(input.sizes);
+@@ -661,15 +668,23 @@
+     if (state_.allocated == instance.graph) {
+       return;
+     }
++    const auto t_a = std::chrono::steady_clock::now();
+     reserve_in_scheduler(instance);
++    const auto t_b = std::chrono::steady_clock::now();
+     restore_built_state(instance);
+     place_uploads(instance);
++    const auto t_c2 = std::chrono::steady_clock::now();
+     if (!ggml_backend_sched_alloc_graph(scheduler, instance.graph)) {
+       ggml_backend_sched_reset(scheduler);
+       throw std::runtime_error("ggml: failed to allocate execution graph");
+     }
+     state_.allocated = instance.graph;
+     track_compute_buffers();
++    if (rd().on) {
++      const auto t_d = std::chrono::steady_clock::now();
++      auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
++      rd().a_reserve += ms(t_a, t_b); rd().a_restore += ms(t_b, t_c2); rd().a_alloc += ms(t_c2, t_d);
++    }
+   }
+ 
+   void release_allocation() noexcept {
+@@ -775,13 +790,19 @@
+ 
+   struct RunDiag {
+     bool on = std::getenv("SPEC_TIMING") != nullptr;
+-    double up = 0, comp = 0, stage = 0, get = 0;
+-    unsigned long n = 0;
++    double up = 0, comp = 0, stage = 0, get = 0, cache = 0, act = 0, build = 0, a_reserve = 0, a_restore = 0, a_alloc = 0;
++    unsigned long n = 0, builds = 0, acts = 0;
+     ~RunDiag() {
+       if (on && n) {
+         std::fprintf(stderr,
+             "ggml run ms/call: n %lu uploads %.3f graph_compute %.3f staging %.3f tensor_get %.3f\n",
+             n, up / n, comp / n, stage / n, get / n);
++        std::fprintf(stderr,
++            "ggml graph ms/call: cached_graph() total %.3f (of which build_graph+grow %.3f over %lu builds) activate %.3f over %lu activations\n",
++            cache / n, build / n, builds, act / n, acts);
++        if (acts) std::fprintf(stderr,
++            "ggml activate ms/activation: reserve %.3f restore+uploads %.3f alloc_graph+track %.3f\n",
++            a_reserve / acts, a_restore / acts, a_alloc / acts);
+       }
+     }
+   };
+@@ -814,7 +835,15 @@
+     const auto t_c = std::chrono::steady_clock::now();
+     const ggml_status status =
+         ggml_backend_sched_graph_compute(scheduler, instance.graph);
+-    if (rd().on) { rd().comp += rms(t_c); }
++    if (rd().on) {
++      const double cms = rms(t_c);
++      rd().comp += cms;
++      static const bool per_call = std::getenv("RUN_LOG") != nullptr;
++      if (per_call && !inputs_.empty()) {
++        std::fprintf(stderr, "run_log: rows %lld graph_compute_ms %.3f\n",
++            static_cast<long long>(last_extent(inputs_[0].sizes)), cms);
++      }
++    }
+     if (status != GGML_STATUS_SUCCESS) {
+       throw std::runtime_error(
+           "ggml: graph execution failed with status " +
+--- a/examples/models/muse-glimmer/runtime/backend_factory.cpp
++++ b/examples/models/muse-glimmer/runtime/backend_factory.cpp
+@@ -5,6 +5,7 @@
+  * This source code is licensed under the BSD-style license found in the
+  * LICENSE file in the root directory of this source tree.
+  */
++#include <cstdlib>
+ #include <executorch/examples/models/muse-glimmer/runtime/backend_factory.h>
+ #if defined(EXECUTORCH_BUILD_MLX)
+ #include <executorch/examples/models/muse-glimmer/runtime/mlx_executor.h>
+@@ -198,6 +199,9 @@
+         "CPU by default, per --native_kv_dtype) or q4_1 on native");
+   }
+   ptn::GgmlEngineOptions options;
++  if (const char* e = std::getenv("GGML_MAX_CACHED_GRAPHS")) {
++    options.max_cached_graphs = static_cast<size_t>(std::atoi(e));
++  }
+   try {
+     ptn::set_ggml_device(options, config.native_device);
+     options.backend_dir = native_backend_dir(config.native_backend_dir);
+--- a/extension/llm/batching/speculative/speculative_executor.cpp
++++ b/extension/llm/batching/speculative/speculative_executor.cpp
+@@ -465,8 +465,15 @@
+     return (adaptive_ && s.ad_cur > 0) ? s.ad_cur : n_draft_;
+   }
+ 
++  // DFLASH_ADAPT_FREEZE=K: the controller runs for the first K cycles of a session and then keeps its last choice.
++  const int freeze_after_ = [] {
++    const char* e = std::getenv("DFLASH_ADAPT_FREEZE");
++    return e ? std::atoi(e) : 0;
++  }();
++
+   void adapt_update(Session& s, size_t n, size_t k) {
+     if (!adaptive_) return;
++    if (freeze_after_ > 0 && s.ad_cycles >= static_cast<std::uint64_t>(freeze_after_)) return;
+     if (!alt_.empty()) {
+       s.ad_cur = alt_[alt_i_++ % alt_.size()];
+       return;

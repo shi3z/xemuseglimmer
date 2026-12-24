@@ -1,0 +1,73 @@
+diff --git a/backends/native/runtime/engine/ggml/GgmlExecutor.cpp b/backends/native/runtime/engine/ggml/GgmlExecutor.cpp
+--- a/backends/native/runtime/engine/ggml/GgmlExecutor.cpp
++++ b/backends/native/runtime/engine/ggml/GgmlExecutor.cpp
+@@ -840,8 +840,10 @@
+       rd().comp += cms;
+       static const bool per_call = std::getenv("RUN_LOG") != nullptr;
+       if (per_call && !inputs_.empty()) {
+-        std::fprintf(stderr, "run_log: rows %lld graph_compute_ms %.3f\n",
+-            static_cast<long long>(last_extent(inputs_[0].sizes)), cms);
++        static const auto t0 = std::chrono::steady_clock::now();
++        std::fprintf(stderr, "run_log: t_end_ms %.1f rows %lld graph_compute_ms %.3f cached_graph_ms_total %.3f activate_ms_total %.3f\n",
++            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
++            static_cast<long long>(last_extent(inputs_[0].sizes)), cms, rd().cache, rd().act);
+       }
+     }
+     if (status != GGML_STATUS_SUCCESS) {
+diff --git a/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp b/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp
+--- a/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp
++++ b/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp
+@@ -10,7 +10,11 @@
+ #include <algorithm>
+ #include <array>
+ #include <fstream>
++#include <chrono>
+ #include <cstdio>
++#include <string>
++#include <cstdlib>
++#include <iterator>
+ #include <iostream>
+ #include <string_view>
+ 
+@@ -108,6 +112,11 @@
+ 
+ int main(int argc, char** argv) {
+   gflags::ParseCommandLineFlags(&argc, &argv, true);
++  // Diagnostic: PROMPT_FILE=<path> reads the prompt from a file (argv is capped at 128 KiB per argument).
++  if (const char* path = std::getenv("PROMPT_FILE")) {
++    std::ifstream in(path, std::ios::binary);
++    FLAGS_prompt.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++  }
+   try {
+     namespace llm = executorch::extension::llm;
+     auto batching_runtime = llm::create_muse_glimmer_batching_runtime();
+@@ -124,6 +133,29 @@
+             batching_runtime->runtime->open_session_async("solo").get()) {
+       throw std::runtime_error(error->message);
+     }
++    // MUSE_WARMUP=1: run one short generation first on a scratch session. The first kernel launch of a process
++    // pays ~2.9 s of Level Zero module creation (the ESIMD/XMX modules); doing it here moves that cost out of the
++    // first real request's time to first token. The prompt is longer than the widest fused XMX launch (80
++    // columns) so the wide-batch fallback path is created too.
++    if (std::getenv("MUSE_WARMUP") != nullptr) {
++      const auto t0 = std::chrono::steady_clock::now();
++      std::string text;
++      for (int i = 0; i < 40; ++i) text += "The quick brown fox jumps over the lazy dog. ";
++      if (auto error = batching_runtime->runtime->open_session_async("warm").get())
++        throw std::runtime_error(error->message);
++      llm::serving::GenerationOptions warm_options;
++      warm_options.max_new_tokens = 8;
++      warm_options.sampling = options.sampling;
++      llm::serving::PromptPreparation warm_prepare =
++          [text, spec = batching_runtime->backend.preparation](
++              const llm::serving::PromptPreparationContext& context) {
++            return llm::prepare_muse_glimmer_prompt(nlohmann::json{{"prompt", text}}, context, spec);
++          };
++      auto warm = batching_runtime->runtime->generate("warm", std::move(warm_prepare), warm_options, [](llm::serving::GenerationEvent) {});
++      if (auto* handle = std::get_if<llm::serving::RequestHandle>(&warm)) handle->wait();
++      std::fprintf(stderr, "[warmup] %.1f ms\n",
++          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
++    }
+     llm::serving::PromptPreparation prepare =
+         [request = std::move(request),
+          spec = batching_runtime->backend.preparation](

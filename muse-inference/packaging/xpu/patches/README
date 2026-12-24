@@ -8,3 +8,7 @@ executorch/0002: diagnostics, inert unless set: SPEC_TIMING=1 (host phase timers
       and LOGIT_DUMP=<file> (full logit rows of every plain decode and verify, for packaging/xpu/compare_logits.py).
 executorch/0003: opt-in adaptive draft length (DFLASH_ADAPTIVE=1; DFLASH_ALT=7,15 forces alternation to measure the shape-change cost)
       and, under SPEC_TIMING, the n:k accept histogram and verify ms by n. Inert unless set.
+
+0003 (ggml)        Q4_K/Q6_K use the small GRF up to 16 columns (nc_wide 17): verify +7 % at n=7, bit-identical output.
+executorch/0004    diagnostics: ggml graph timers, GGML_MAX_CACHED_GRAPHS, DFLASH_ADAPT_FREEZE.
+executorch/0005    diagnostics: RUN_LOG timestamps, PROMPT_FILE, MUSE_WARMUP=1 (start-up warm-up, first-request TTFT 2.9 s -> 61 ms).
