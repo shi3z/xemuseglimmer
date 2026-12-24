@@ -1,0 +1,19 @@
+8k base completion_tokens=128 decode_tok_s=31.96 ms/verify: n 42 pack+begin 0.000 forward(issue+sync?) 97.005 
+8k base completion_tokens=128 decode_tok_s=31.86 ms/verify: n 42 pack+begin 0.000 forward(issue+sync?) 97.042 
+8k minq8 completion_tokens=128 decode_tok_s=36.91 ms/verify: n 38 pack+begin 0.000 forward(issue+sync?) 92.849 
+8k minq8 completion_tokens=128 decode_tok_s=36.90 ms/verify: n 38 pack+begin 0.000 forward(issue+sync?) 92.834 
+8k dyn completion_tokens=128 decode_tok_s=31.88 ms/verify: n 42 pack+begin 0.000 forward(issue+sync?) 97.298 
+8k dyn completion_tokens=128 decode_tok_s=31.76 ms/verify: n 42 pack+begin 0.000 forward(issue+sync?) 97.293 
+16k base completion_tokens=128 decode_tok_s=24.04 ms/verify: n 42 pack+begin 0.000 forward(issue+sync?) 125.274 
+16k base completion_tokens=128 decode_tok_s=24.00 ms/verify: n 42 pack+begin 0.000 forward(issue+sync?) 125.424 
+16k minq8 completion_tokens=128 decode_tok_s=28.48 ms/verify: n 42 pack+begin 0.000 forward(issue+sync?) 101.563 
+16k minq8 completion_tokens=128 decode_tok_s=28.36 ms/verify: n 42 pack+begin 0.000 forward(issue+sync?) 101.616 
+16k dyn completion_tokens=128 decode_tok_s=28.44 ms/verify: n 42 pack+begin 0.000 forward(issue+sync?) 101.656 
+16k dyn completion_tokens=128 decode_tok_s=28.33 ms/verify: n 42 pack+begin 0.000 forward(issue+sync?) 101.633 
+30k base completion_tokens=128 decode_tok_s=21.06 ms/verify: n 34 pack+begin 0.000 forward(issue+sync?) 175.315 
+30k base completion_tokens=128 decode_tok_s=21.09 ms/verify: n 34 pack+begin 0.000 forward(issue+sync?) 175.173 
+30k minq8 completion_tokens=128 decode_tok_s=31.52 ms/verify: n 33 pack+begin 0.001 forward(issue+sync?) 115.136 
+30k minq8 completion_tokens=128 decode_tok_s=31.52 ms/verify: n 33 pack+begin 0.000 forward(issue+sync?) 115.169 
+30k dyn completion_tokens=128 decode_tok_s=31.40 ms/verify: n 33 pack+begin 0.000 forward(issue+sync?) 115.246 
+30k dyn completion_tokens=128 decode_tok_s=31.53 ms/verify: n 33 pack+begin 0.000 forward(issue+sync?) 115.101 
+DYN_DONE

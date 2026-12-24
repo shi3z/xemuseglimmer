@@ -2,9 +2,9 @@
 +++ b/ggml/src/ggml-sycl/fattn.cpp
 @@ -145,6 +145,9 @@
      // Note: MKL GEMM calls are incompatible with SYCL graph capture replay.
-+    // GGML_SYCL_MKL_FA_MIN_Q (default 32): fewest query rows that take the oneMKL pipeline.
++    // GGML_SYCL_MKL_FA_MIN_Q (default 8; stock was 32): fewest query rows that take the oneMKL pipeline.
 +    // 8 speeds up short cached-prefix appends and DFlash 16-row verification at long context.
-+    static const int mkl_fa_min_q = ggml_sycl_get_env("GGML_SYCL_MKL_FA_MIN_Q", 32);
++    static const int mkl_fa_min_q = ggml_sycl_get_env("GGML_SYCL_MKL_FA_MIN_Q", 8);
      const bool standard_shape = Q->ne[0] >= 64 && Q->ne[0] <= 512 &&
          Q->ne[0] % 64 == 0 && Q->ne[0] == V->ne[0];
 @@ -157,7 +160,7 @@
