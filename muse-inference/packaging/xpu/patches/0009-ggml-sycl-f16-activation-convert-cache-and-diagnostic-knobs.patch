@@ -1,0 +1,163 @@
+diff --git a/ggml/src/ggml-sycl/ggml-sycl.cpp b/ggml/src/ggml-sycl/ggml-sycl.cpp
+--- a/ggml/src/ggml-sycl/ggml-sycl.cpp
++++ b/ggml/src/ggml-sycl/ggml-sycl.cpp
+@@ -10,6 +10,8 @@
+ // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ //
+ 
++#include <set>
++#include <tuple>
+ #include <algorithm>
+ #include <array>
+ #include <assert.h>
+@@ -3216,6 +3218,26 @@
+ static constexpr int64_t SYCL_F32_DNNL_MIN_GEMM_FLOPS = 256 * 256 * 256;
+ #endif
+ 
++// Single-slot cache of the f32 -> f16 conversion of a matmul's activations. The matmuls that share an input (Q/K/V, gate/up)
++// run back to back in one graph, so the second and third conversion of the same tensor can be skipped. The key is the tensor,
++// its data pointer and size, and the graph run (epoch); the epoch moves on at every graph_compute, so a recycled address in a
++// later graph never hits. GGML_SYCL_CVT_CACHE=0 disables it.
++struct ggml_sycl_cvt_cache_t {
++    const void *  tensor = nullptr;
++    const void *  data   = nullptr;
++    size_t        ne     = 0;
++    uint64_t      epoch  = ~0ull;
++    sycl::half *  buf    = nullptr;
++    size_t        cap    = 0;
++    void *        queue  = nullptr;
++};
++static ggml_sycl_cvt_cache_t g_cvt_cache;
++static uint64_t              g_cvt_epoch = 0;
++static bool ggml_sycl_cvt_cache_enabled() {
++    static const bool on = [] { const char * e = std::getenv("GGML_SYCL_CVT_CACHE"); return !(e && e[0] == '0'); }();
++    return on;
++}
++
+ inline void ggml_sycl_op_mul_mat_sycl(
+     ggml_backend_sycl_context & ctx,
+     const ggml_tensor *src0, const ggml_tensor *src1, ggml_tensor *dst,
+@@ -3294,18 +3316,41 @@
+     if ((src0->type == GGML_TYPE_F16 || ggml_is_quantized(src0->type)) && use_fp16 && ggml_is_contiguous(src0) &&
+         row_diff == src0->ne[1] && ggml_prec_get_acc(dst) == GGML_PREC_UNDEFINED) {
+         ggml_sycl_pool_alloc<sycl::half> src1_as_f16(ctx.pool());
++        const sycl::half * cached_src1 = nullptr;
+         if (src1->type != GGML_TYPE_F16) {
+-            scope_op_debug_print scope_dbg_print(__func__, "/to_fp16_sycl", dst, /*num_src=*/2,
+-                                                 " : converting src1 to fp16");
+-            const to_fp16_sycl_t to_fp16_sycl = ggml_get_to_fp16_sycl(src1->type, dst);
+-            GGML_ASSERT(to_fp16_sycl != nullptr);
+-            size_t ne = src1_ncols*ne10;
+-            src1_as_f16.alloc(ne);
+-            to_fp16_sycl(src1_ddf_i, src1_as_f16.get(), ne, stream);
++            const size_t ne = src1_ncols*ne10;
++            auto & cc = g_cvt_cache;
++            const bool cache_on = ggml_sycl_cvt_cache_enabled() && src1->type == GGML_TYPE_F32 && ne >= (size_t) 1 << 20;
++            if (cache_on && cc.epoch == g_cvt_epoch && cc.tensor == src1 && cc.data == src1_ddf_i && cc.ne == ne && cc.queue == stream &&
++                cc.buf != nullptr) {
++                cached_src1 = cc.buf;  // same activations as the previous matmul of this graph
++            } else {
++                scope_op_debug_print scope_dbg_print(__func__, "/to_fp16_sycl", dst, /*num_src=*/2,
++                                                     " : converting src1 to fp16");
++                const to_fp16_sycl_t to_fp16_sycl = ggml_get_to_fp16_sycl(src1->type, dst);
++                GGML_ASSERT(to_fp16_sycl != nullptr);
++                if (cache_on) {
++                    if (cc.cap < ne) {
++                        stream->wait();  // earlier GEMMs may still read the old buffer
++                        if (cc.buf) { sycl::free(cc.buf, *stream); }
++                        cc.buf = sycl::malloc_device<sycl::half>(ne, *stream);
++                        cc.cap = cc.buf ? ne : 0;
++                    }
++                    if (cc.buf) {
++                        to_fp16_sycl(src1_ddf_i, cc.buf, ne, stream);
++                        cc.tensor = src1; cc.data = src1_ddf_i; cc.ne = ne; cc.epoch = g_cvt_epoch; cc.queue = stream;
++                        cached_src1 = cc.buf;
++                    }
++                }
++                if (!cached_src1) {
++                    src1_as_f16.alloc(ne);
++                    to_fp16_sycl(src1_ddf_i, src1_as_f16.get(), ne, stream);
++                }
++            }
+         }
+         const sycl::half *src1_ptr = src1->type == GGML_TYPE_F16
+                 ? (const sycl::half *)src1_ddf_i
+-                : src1_as_f16.get();
++                : (cached_src1 ? cached_src1 : src1_as_f16.get());
+ 
+         ggml_sycl_pool_alloc<sycl::half> src0_as_f16(ctx.pool());
+         if (src0->type != GGML_TYPE_F16) {
+@@ -5173,6 +5218,18 @@
+ }
+ 
+ static void ggml_sycl_mul_mat(ggml_backend_sycl_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    {
++        // GGML_SYCL_SHAPE_LOG=1: print each distinct (weight type, K, M, N) once (measurement aid)
++        static const bool shape_log = getenv("GGML_SYCL_SHAPE_LOG") != nullptr;
++        if (shape_log) {
++            static std::set<std::tuple<int, long, long, long>> seen;
++            const auto key = std::make_tuple((int) src0->type, (long) src0->ne[0], (long) src0->ne[1], (long) src1->ne[1]);
++            if (seen.insert(key).second) {
++                fprintf(stderr, "mul_mat_shape: type %s K %ld M %ld N %ld\n", ggml_type_name(src0->type), (long) src0->ne[0],
++                        (long) src0->ne[1], (long) src1->ne[1]);
++            }
++        }
++    }
+     scope_op_debug_print scope_dbg_print(__func__, dst, /*num_src=*/2);
+ 
+     // Handle HADAMARAD hint given from further up the pipeline and pass it to the correct
+@@ -7085,6 +7142,7 @@
+ #endif
+ 
+ static ggml_status ggml_backend_sycl_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
++    ++g_cvt_epoch;  // activations cached by the f16 matmul route belong to one graph run
+     auto * sycl_ctx = static_cast<ggml_backend_sycl_context *>(backend->context);
+ 
+     // set the device on every call: a graph replay does not go through
+diff --git a/ggml/src/ggml-sycl/esimd.hpp b/ggml/src/ggml-sycl/esimd.hpp
+--- a/ggml/src/ggml-sycl/esimd.hpp
++++ b/ggml/src/ggml-sycl/esimd.hpp
+@@ -1312,7 +1312,7 @@
+ 
+ // KS_MAX bounds the threads that split K for one tile, the launch uses as few as keep every thread to the same
+ // number of super-blocks as the busiest one
+-template <typename T, int NC, int KS_MAX, bool FUSED>
++template <typename T, int NC, int KS_MAX, bool FUSED, int GRF = xmx_grf<T, NC, FUSED>()>
+ static void xmx_mul_mat_launch_ks(const void *    vx,
+                                   const void *    vg,
+                                   const char *    vy,
+@@ -1332,7 +1332,7 @@
+     stream->submit([&](sycl::handler & cgh) {
+         cgh.parallel_for(sycl::nd_range<1>(sycl::range<1>(n_tiles * ks), sycl::range<1>(ks)),
+                          sycl::ext::oneapi::experimental::properties{
+-                             sycl::ext::intel::experimental::grf_size<xmx_grf<T, NC, FUSED>()> },
++                             sycl::ext::intel::experimental::grf_size<GRF> },
+                          [=](sycl::nd_item<1> it) [[intel::sycl_explicit_simd]] {
+                              xmx_mul_mat<T, NC, KS_MAX, FUSED>(vx, vg, vy, dst, ncols, nrows, ncv, stride_y_bytes, ldd,
+                                                                glu_op, (int) it.get_group(0), (int) it.get_local_id(0),
+@@ -1355,6 +1355,25 @@
+                                dpct::queue_ptr stream) {
+     // the fused kernel keeps two sets of accumulators in shared memory, half the threads for the same size
+     constexpr int ks_def = xmx_n_split<NC>() / (FUSED ? 2 : 1);
++    if constexpr (!FUSED && (NC == 8 || NC == 16 || NC == 32 || NC == 64)) {
++        // GGML_SYCL_XMX_GRF={128,256}: force the register file of the 8/16/32/64 column tiles (measurement knob; the
++        // default is xmx_grf<>()). Only the variant that differs from the default is instantiated.
++        static const int grf_env = [] {
++            const char * e = getenv("GGML_SYCL_XMX_GRF");
++            return e ? atoi(e) : 0;
++        }();
++        constexpr int grf_def = xmx_grf<T, NC, FUSED>();
++        if (grf_env == 128 && grf_def != 128) {
++            xmx_mul_mat_launch_ks<T, NC, ks_def, FUSED, 128>(vx, vg, vy, dst, ncols, nrows, ncv, stride_y_bytes, ldd,
++                                                             glu_op, stream);
++            return;
++        }
++        if (grf_env == 256 && grf_def != 256) {
++            xmx_mul_mat_launch_ks<T, NC, ks_def, FUSED, 256>(vx, vg, vy, dst, ncols, nrows, ncv, stride_y_bytes, ldd,
++                                                             glu_op, stream);
++            return;
++        }
++    }
+     if constexpr (!FUSED && NC == 8) {
+         // GGML_SYCL_XMX_KS={4,8,16,32} sets the K-split thread count of the 8 column tile (the verify of 7 drafted
+         // tokens), default 32. On Arc Pro B60 8 cuts the verify by about 5% (48.2 -> 46.0 ms) but changes the rounding

@@ -15,3 +15,4 @@ executorch/0005    diagnostics: RUN_LOG timestamps, PROMPT_FILE, MUSE_WARMUP=1 (
 executorch/0006    MUSE_MAX_STEP_TOKENS=<n>: run-time override of the 511-row chunk cap (prefill +9..20 % at 2048); diagnostic lift, see docs/xe2.md.
 executorch/0007    runner: MUSE_PROMPT_LIST=<file>:<file> sends further prompts in one process (prefix-cache measurements).
 executorch/0008    SAMPLE_DIAG=1: target probability of each tested draft token (sampled DFlash acceptance analysis).
+0009 (ggml)        f16 activation-convert cache (prefill -1..2 %, bit-identical), GGML_SYCL_SHAPE_LOG, GGML_SYCL_XMX_GRF knobs.

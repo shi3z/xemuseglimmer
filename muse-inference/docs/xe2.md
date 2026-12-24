@@ -565,3 +565,11 @@ Findings:
    target outputs, out of scope here) has 10-25 points of per-position acceptance to gain, most on prose (0.58 vs 0.83) and JSON (0.59 vs 0.72). The rest (the gap between top-1 probability and 1) is intrinsic target entropy that no greedy draft can remove.
 5. Standard rejection sampling with a sampled draft would accept with sum_x min(p, q) instead of p(draft token) and could be higher, but it changes the seed-to-output mapping and needs draft probabilities; not implemented.
 Reproduce: `SAMPLE_DIAG=1 ... -temperature 1.0 -top_p 0.95 -top_k 64 -dflash -dflash_stats` (patch 0008). One run per cell; the sampled trajectories are random, so each row has a few percent of noise.
+
+## Round 5: shared f32 -> f16 activation conversion (patch 0009, adopted)
+The library-GEMM route converted the f32 activations to f16 for every matmul (1664 calls, 6 % of GPU time at 7k tokens), although Q/K/V and gate/up read the same tensor. A single-slot cache keyed by
+(tensor, data pointer, size, graph-run epoch) now reuses the previous conversion; it is used only for the prefill-size route (>= 1 M elements), so decode and verify are unchanged. `GGML_SYCL_CVT_CACHE=0` disables it.
+- Correctness: prefill logits dump of a 1,659-token prompt is **bit-identical** (same md5) with the cache on and off.
+- Speed (chunk 2048, plain, warm, 3 runs each, spread < 0.5 %): 1,942 tokens 2637 -> 2583 ms (-2.0 %), 6,941 tokens 10637 -> 10520 ms (-1.1 %); peak VRAM unchanged (+ one activation-sized buffer, max ~80 MB).
+- The saving is below the 3 % estimate: not every shared input is adjacent in the graph, and the single slot catches only back-to-back reuse.
+Data: `docs/data/xe2_round4/pf_cvt_{off,on}.jsonl`. The patch also carries the earlier undocumented diagnostic knobs (`GGML_SYCL_SHAPE_LOG`, `GGML_SYCL_XMX_GRF`).
