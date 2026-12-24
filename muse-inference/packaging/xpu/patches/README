@@ -14,3 +14,4 @@ executorch/0004    diagnostics: ggml graph timers, GGML_MAX_CACHED_GRAPHS, DFLAS
 executorch/0005    diagnostics: RUN_LOG timestamps, PROMPT_FILE, MUSE_WARMUP=1 (start-up warm-up, first-request TTFT 2.9 s -> 61 ms).
 executorch/0006    MUSE_MAX_STEP_TOKENS=<n>: run-time override of the 511-row chunk cap (prefill +9..20 % at 2048); diagnostic lift, see docs/xe2.md.
 executorch/0007    runner: MUSE_PROMPT_LIST=<file>:<file> sends further prompts in one process (prefix-cache measurements).
+executorch/0008    SAMPLE_DIAG=1: target probability of each tested draft token (sampled DFlash acceptance analysis).

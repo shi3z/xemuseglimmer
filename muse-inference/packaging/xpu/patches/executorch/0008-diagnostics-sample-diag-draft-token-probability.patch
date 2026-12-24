@@ -1,0 +1,48 @@
+diff --git a/extension/llm/batching/speculative/speculative_executor.cpp b/extension/llm/batching/speculative/speculative_executor.cpp
+--- a/extension/llm/batching/speculative/speculative_executor.cpp
++++ b/extension/llm/batching/speculative/speculative_executor.cpp
+@@ -14,6 +14,7 @@
+ #include <executorch/extension/llm/batching/speculative/speculative.h>
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <cinttypes>
+ #include <cstdint>
+ #include <chrono>
+@@ -940,6 +941,36 @@
+       // Row k predicts the token at frontier + 1 + k.
+       const auto draw = [&](size_t k) -> std::optional<Token> {
+         float* logits = result.logits.data() + (first + k) * vocab_;
++        // Diagnostic (SAMPLE_DIAG=1): the target probability of the proposed token under the session's sampling
++        // (temperature, top-k, top-p), measured before sample() may overwrite the logits.
++        if (!argmax && k < n && std::getenv("SAMPLE_DIAG") != nullptr) {
++          const auto& smp = sessions_.at(owner.sid).sampling;
++          const double inv_t = 1.0 / std::max(1e-6f, smp.temperature);
++          const float mx = *std::max_element(logits, logits + vocab_);
++          std::vector<std::pair<float, int>> top;
++          double z = 0;
++          for (size_t v = 0; v < vocab_; ++v) { z += std::exp((logits[v] - mx) * inv_t); }
++          // top-k candidates
++          const int kk = smp.top_k > 0 ? std::min<int>(smp.top_k, static_cast<int>(vocab_)) : static_cast<int>(vocab_);
++          std::vector<int> idx(vocab_);
++          std::iota(idx.begin(), idx.end(), 0);
++          std::partial_sort(idx.begin(), idx.begin() + kk, idx.end(), [&](int x, int y) { return logits[x] > logits[y]; });
++          double keep = 0; double mass = 0; size_t cut = 0;
++          for (; cut < static_cast<size_t>(kk); ++cut) {
++            const double pr = std::exp((logits[idx[cut]] - mx) * inv_t) / z;
++            mass += pr; keep = mass;
++            if (smp.top_p > 0 && smp.top_p < 1 && mass >= smp.top_p) { ++cut; break; }
++          }
++          const Token prop = owner.proposals[k];
++          double p_full = std::exp((logits[prop] - mx) * inv_t) / z, p_trunc = 0;
++          bool in_set = false; size_t rank = vocab_;
++          for (size_t i = 0; i < cut; ++i) if (idx[i] == prop) { in_set = true; rank = i; p_trunc = p_full / keep; }
++          const double top1 = (std::exp((logits[idx[0]] - mx) * inv_t) / z) / keep;
++          static struct Acc { double n = 0, sp = 0, sfull = 0, stop1 = 0, argmax_hit = 0, in_set = 0, ent = 0; ~Acc() {
++            if (n > 0) std::fprintf(stderr, "[sample_diag] tested %.0f  mean p_trunc(draft) %.4f  mean p_full(draft) %.4f  mean top1 p_trunc %.4f  draft==argmax %.4f  draft in top-k/top-p set %.4f\n",
++                n, sp / n, sfull / n, stop1 / n, argmax_hit / n, in_set / n); } } acc;
++          acc.n += 1; acc.sp += p_trunc; acc.sfull += p_full; acc.stop1 += top1; acc.argmax_hit += (rank == 0); acc.in_set += in_set;
++        }
+         if (argmax) {
+           return static_cast<Token>(
+               std::max_element(logits, logits + vocab_) - logits);

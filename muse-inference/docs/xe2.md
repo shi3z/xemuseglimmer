@@ -542,3 +542,26 @@ sum_x min(p, q) but needs the draft distribution q, changes the seed-to-output m
 | cache on, `-max_session_tokens` 32768 instead of 8192 | 17.32 (same; the cost follows the stored tokens, not the cap) |
 All 7 requests completed in each run. Four snapshots of 3.6k tokens cost 0.64 GiB, so ~45 KB per cached token; a full 32k-token snapshot would be ~1.4 GiB. Fits 24 GiB with DFlash.
 Measured with one prompt length only; the per-token figure is derived from it.
+
+## Round 5, Phase 5 (measured): the sampled-DFlash acceptance is exactly the target's probability of the draft token
+Patch 0008 (`SAMPLE_DIAG=1`) computes, at every tested verify row, the target probability of the proposed token under the session's sampling (temperature 1.0, top-k 64, top-p 0.95; before `sample()` can overwrite
+the logits). Tested rows are exactly the Bernoulli trials of the accept rule (the draw at that position equals the draft token); rows after the first mismatch are never tested.
+n_draft=15, 200 tokens, one run per prompt (the diagnostic counters also include the 8-token warm-up request, a few rows):
+
+| prompt | accepted / tested rows (measured) | mean p_target(draft token) | mean top-1 p (ceiling for an argmax draft) | draft == target argmax | committed tokens / verify: sampled vs greedy | tok/s sampled vs greedy |
+|---|---|---|---|---|---|---|
+| code | 160 / 199 = 0.80 | 0.79 | 0.89 | 82 % | 5.1 vs 4.8 | 71 vs 70 |
+| JSON | 124 / 210 = 0.59 | 0.59 | 0.72 | 70 % | 2.4 vs 7.9 | 34 vs 111 |
+| math | 48 / 64 = 0.75 | 0.77 | 0.89 | 80 % | 4.0 vs 7.4 | 56 vs 108 |
+| prose | 67 / 125 = 0.54 | 0.58 | 0.83 | 60 % | 2.2 vs 2.2 | 31 vs 33 |
+(tested rows = accepted + rejections, with rejections <= verifies, so "tested" is approximate to within a few rows; mean probabilities from the diagnostic.)
+
+Findings:
+1. **Not an implementation bug.** Per tested position the measured acceptance equals the mean target probability of the draft token (0.80/0.79, 0.59/0.59, 0.75/0.77, 0.54/0.58). The scheme is exact: the target's seeded draw is untouched.
+2. **The "14-24 %" was a misleading ratio.** accepted/proposed divides by all 15 proposed tokens although tokens after the first mismatch are never tested; the per-position acceptance is 54-80 %. The meaningful quantities are committed tokens per verify and tok/s.
+3. **Where sampling really costs speed.** Code and prose are as fast sampled as greedy (code 71 vs 70, prose 31 vs 33 tok/s). JSON and math lose 2-3x because under greedy the draft predicts long deterministic stretches
+   (7-8 committed tokens/verify) while under t=1.0 a rare draw anywhere ends the chain (2-4).
+4. **Model-specific headroom.** A draft that always proposed the target's argmax would be accepted with the mean top-1 probability (0.72-0.89); today's draft token equals that argmax only 60-82 % of the time, so a better draft (or a draft trained on sampled
+   target outputs, out of scope here) has 10-25 points of per-position acceptance to gain, most on prose (0.58 vs 0.83) and JSON (0.59 vs 0.72). The rest (the gap between top-1 probability and 1) is intrinsic target entropy that no greedy draft can remove.
+5. Standard rejection sampling with a sampled draft would accept with sum_x min(p, q) instead of p(draft token) and could be higher, but it changes the seed-to-output mapping and needs draft probabilities; not implemented.
+Reproduce: `SAMPLE_DIAG=1 ... -temperature 1.0 -top_p 0.95 -top_k 64 -dflash -dflash_stats` (patch 0008). One run per cell; the sampled trajectories are random, so each row has a few percent of noise.
