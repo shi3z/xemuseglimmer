@@ -1,0 +1,11 @@
+[stats] prompt_tokens=3608 prefill_ms=5050.4 completion_tokens=120 decode_ms=4266.2 decode_tok_s=28.13
+[list 1] prompt_tokens=4655 prefill_ms=1635.5 completion_tokens=120
+[list 2] prompt_tokens=8811 prefill_ms=6807.3 completion_tokens=22
+[list 3] prompt_tokens=9554 prefill_ms=1286.6 completion_tokens=120
+[list 4] prompt_tokens=10601 prefill_ms=2024.7 completion_tokens=120
+[list 5] prompt_tokens=11524 prefill_ms=1755.7 completion_tokens=120
+[list 6] prompt_tokens=11594 prefill_ms=273.9 completion_tokens=120
+[list 7] prompt_tokens=12641 prefill_ms=2142.8 completion_tokens=0
+[list 8] prompt_tokens=17536 prefill_ms=9830.1 completion_tokens=120
+[list 9] prompt_tokens=17570 prefill_ms=209.1 completion_tokens=120
+wall 80.391526541

@@ -1,0 +1,136 @@
+### code0 greedy nd=15
+[stats] prompt_tokens=1708 prefill_ms=2419.6 completion_tokens=300 decode_ms=1802.2 decode_tok_s=166.47
+speculative stats: session 2 greedy proposed 15 accepted 15 verifies 1; totals proposed 315 accepted 304 verifies 21
+spec phase ms/verify: groups 21 verify 105.366 accept+commit 1.264 on_accept 0.000 propose 13.216 observe 0.000 sum 119.847
+spec accept hist (n:k=count): 15:4=1 15:15=20
+speculative stats: session 1 greedy proposed 300 accepted 289 verifies 20; totals proposed 315 accepted 304 verifies 21
+native verify ms/verify: n 21 pack+begin 0.000 forward(issue+sync?) 104.060 get_output(wait+D2H) 1.072 finish 0.001
+### code0 sampled nd=15
+[stats] prompt_tokens=1708 prefill_ms=2421.1 completion_tokens=300 decode_ms=2014.6 decode_tok_s=148.92
+speculative stats: session 2 sampled proposed 90 accepted 6 verifies 6; totals proposed 390 accepted 295 verifies 26
+spec phase ms/verify: groups 26 verify 95.321 accept+commit 9.649 on_accept 0.000 propose 12.583 observe 0.000 sum 117.553
+spec accept hist (n:k=count): 15:0=5 15:4=1 15:6=1 15:15=19
+speculative stats: session 1 sampled proposed 300 accepted 289 verifies 20; totals proposed 390 accepted 295 verifies 26
+[sample_diag] tested 302  mean p_trunc(draft) 0.9715  mean p_full(draft) 0.9689  mean top1 p_trunc 0.9774  draft==argmax 0.9801  draft in top-k/top-p set 1.0000
+native verify ms/verify: n 26 pack+begin 0.000 forward(issue+sync?) 94.082 get_output(wait+D2H) 1.055 finish 0.001
+### code2 greedy nd=15
+[stats] prompt_tokens=2023 prefill_ms=2877.9 completion_tokens=300 decode_ms=4406.6 decode_tok_s=68.08
+speculative stats: session 2 greedy proposed 15 accepted 15 verifies 1; totals proposed 750 accepted 279 verifies 50
+spec phase ms/verify: groups 50 verify 87.919 accept+commit 0.543 on_accept 0.000 propose 13.951 observe 0.000 sum 102.414
+spec accept hist (n:k=count): 15:0=11 15:1=4 15:2=3 15:3=7 15:4=2 15:5=3 15:6=1 15:7=3 15:8=2 15:9=2 15:10=2 15:12=1 15:13=1 15:14=1 15:15=7
+speculative stats: session 1 greedy proposed 735 accepted 264 verifies 49; totals proposed 750 accepted 279 verifies 50
+native verify ms/verify: n 50 pack+begin 0.000 forward(issue+sync?) 86.771 get_output(wait+D2H) 1.049 finish 0.001
+### code2 sampled nd=15
+[stats] prompt_tokens=2023 prefill_ms=2874.5 completion_tokens=300 decode_ms=8044.1 decode_tok_s=37.29
+speculative stats: session 2 sampled proposed 90 accepted 3 verifies 6; totals proposed 1410 accepted 217 verifies 94
+spec phase ms/verify: groups 94 verify 80.488 accept+commit 2.752 on_accept 0.000 propose 13.417 observe 0.000 sum 96.657
+spec accept hist (n:k=count): 15:0=30 15:1=19 15:2=14 15:3=12 15:4=8 15:5=2 15:6=4 15:8=1 15:15=4
+speculative stats: session 1 sampled proposed 1320 accepted 214 verifies 88; totals proposed 1410 accepted 217 verifies 94
+[sample_diag] tested 307  mean p_trunc(draft) 0.6747  mean p_full(draft) 0.6638  mean top1 p_trunc 0.7815  draft==argmax 0.7492  draft in top-k/top-p set 0.9479
+native verify ms/verify: n 94 pack+begin 0.000 forward(issue+sync?) 79.404 get_output(wait+D2H) 1.028 finish 0.001
+### json0 greedy nd=15
+[stats] prompt_tokens=1868 prefill_ms=2622.7 completion_tokens=300 decode_ms=4043.2 decode_tok_s=74.20
+speculative stats: session 2 greedy proposed 15 accepted 15 verifies 1; totals proposed 690 accepted 278 verifies 46
+spec phase ms/verify: groups 46 verify 88.857 accept+commit 0.585 on_accept 0.000 propose 13.965 observe 0.000 sum 103.407
+spec accept hist (n:k=count): 15:0=3 15:1=2 15:2=3 15:3=4 15:4=4 15:5=2 15:6=1 15:7=10 15:8=10 15:9=4 15:12=1 15:13=1 15:15=1
+speculative stats: session 1 greedy proposed 675 accepted 263 verifies 45; totals proposed 690 accepted 278 verifies 46
+native verify ms/verify: n 46 pack+begin 0.000 forward(issue+sync?) 87.712 get_output(wait+D2H) 1.035 finish 0.001
+### json0 sampled nd=15
+[stats] prompt_tokens=1868 prefill_ms=2630.2 completion_tokens=300 decode_ms=6108.0 decode_tok_s=49.12
+speculative stats: session 2 sampled proposed 15 accepted 15 verifies 1; totals proposed 1005 accepted 248 verifies 67
+spec phase ms/verify: groups 67 verify 84.289 accept+commit 3.945 on_accept 0.000 propose 13.753 observe 0.000 sum 101.987
+spec accept hist (n:k=count): 15:0=7 15:1=10 15:2=12 15:3=2 15:4=8 15:5=13 15:6=5 15:7=6 15:8=3 15:15=1
+speculative stats: session 1 sampled proposed 990 accepted 233 verifies 66; totals proposed 1005 accepted 248 verifies 67
+[sample_diag] tested 314  mean p_trunc(draft) 0.8034  mean p_full(draft) 0.8002  mean top1 p_trunc 0.8646  draft==argmax 0.8089  draft in top-k/top-p set 0.9204
+native verify ms/verify: n 67 pack+begin 0.000 forward(issue+sync?) 83.164 get_output(wait+D2H) 1.048 finish 0.001
+### json2 greedy nd=15
+[stats] prompt_tokens=1824 prefill_ms=2594.6 completion_tokens=300 decode_ms=3231.0 decode_tok_s=92.85
+speculative stats: session 2 greedy proposed 15 accepted 15 verifies 1; totals proposed 555 accepted 278 verifies 37
+spec phase ms/verify: groups 37 verify 92.085 accept+commit 0.711 on_accept 0.000 propose 13.839 observe 0.000 sum 106.636
+spec accept hist (n:k=count): 15:2=1 15:3=3 15:5=3 15:6=4 15:7=8 15:8=9 15:9=4 15:12=3 15:13=1 15:15=1
+speculative stats: session 1 greedy proposed 540 accepted 263 verifies 36; totals proposed 555 accepted 278 verifies 37
+native verify ms/verify: n 37 pack+begin 0.000 forward(issue+sync?) 90.891 get_output(wait+D2H) 1.056 finish 0.000
+### json2 sampled nd=15
+[stats] prompt_tokens=1824 prefill_ms=2595.0 completion_tokens=300 decode_ms=4849.2 decode_tok_s=61.87
+speculative stats: session 2 sampled proposed 15 accepted 15 verifies 1; totals proposed 795 accepted 263 verifies 53
+spec phase ms/verify: groups 53 verify 86.545 accept+commit 4.921 on_accept 0.000 propose 13.721 observe 0.000 sum 105.188
+spec accept hist (n:k=count): 15:0=4 15:1=6 15:2=4 15:3=1 15:4=4 15:5=14 15:6=9 15:7=2 15:8=4 15:11=3 15:12=1 15:15=1
+speculative stats: session 1 sampled proposed 780 accepted 248 verifies 52; totals proposed 795 accepted 263 verifies 53
+[sample_diag] tested 315  mean p_trunc(draft) 0.8308  mean p_full(draft) 0.8211  mean top1 p_trunc 0.9213  draft==argmax 0.8667  draft in top-k/top-p set 0.8952
+native verify ms/verify: n 53 pack+begin 0.000 forward(issue+sync?) 85.415 get_output(wait+D2H) 1.033 finish 0.001
+### math1 greedy nd=15
+[stats] prompt_tokens=2063 prefill_ms=2927.9 completion_tokens=300 decode_ms=2354.5 decode_tok_s=127.41
+speculative stats: session 2 greedy proposed 15 accepted 15 verifies 1; totals proposed 405 accepted 289 verifies 27
+spec phase ms/verify: groups 27 verify 98.784 accept+commit 0.963 on_accept 0.000 propose 13.954 observe 0.000 sum 113.701
+spec accept hist (n:k=count): 15:3=9 15:7=1 15:15=17
+speculative stats: session 1 greedy proposed 390 accepted 274 verifies 26; totals proposed 405 accepted 289 verifies 27
+native verify ms/verify: n 27 pack+begin 0.000 forward(issue+sync?) 97.564 get_output(wait+D2H) 1.044 finish 0.001
+### math1 sampled nd=15
+[stats] prompt_tokens=2063 prefill_ms=2922.0 completion_tokens=300 decode_ms=3293.7 decode_tok_s=91.08
+speculative stats: session 2 sampled proposed 15 accepted 15 verifies 1; totals proposed 525 accepted 282 verifies 35
+spec phase ms/verify: groups 35 verify 93.166 accept+commit 7.379 on_accept 0.000 propose 14.280 observe 0.000 sum 114.825
+spec accept hist (n:k=count): 15:0=1 15:3=9 15:7=1 15:9=14 15:11=7 15:15=3
+speculative stats: session 1 sampled proposed 510 accepted 267 verifies 34; totals proposed 525 accepted 282 verifies 35
+[sample_diag] tested 314  mean p_trunc(draft) 0.9007  mean p_full(draft) 0.8998  mean top1 p_trunc 0.9231  draft==argmax 0.9268  draft in top-k/top-p set 0.9777
+native verify ms/verify: n 35 pack+begin 0.000 forward(issue+sync?) 91.963 get_output(wait+D2H) 1.061 finish 0.001
+### prose0 greedy nd=15
+[stats] prompt_tokens=1750 prefill_ms=2509.7 completion_tokens=300 decode_ms=4170.3 decode_tok_s=71.94
+speculative stats: session 2 greedy proposed 15 accepted 15 verifies 1; totals proposed 720 accepted 273 verifies 48
+spec phase ms/verify: groups 48 verify 87.677 accept+commit 0.564 on_accept 0.000 propose 13.527 observe 0.000 sum 101.768
+spec accept hist (n:k=count): 15:0=4 15:1=4 15:2=5 15:3=4 15:4=2 15:7=10 15:8=8 15:9=10 15:15=1
+speculative stats: session 1 greedy proposed 705 accepted 258 verifies 47; totals proposed 720 accepted 273 verifies 48
+native verify ms/verify: n 48 pack+begin 0.000 forward(issue+sync?) 86.521 get_output(wait+D2H) 1.047 finish 0.001
+### prose0 sampled nd=15
+[stats] prompt_tokens=1750 prefill_ms=2507.8 completion_tokens=300 decode_ms=14408.4 decode_tok_s=20.82
+speculative stats: session 2 sampled proposed 15 accepted 15 verifies 1; totals proposed 2445 accepted 152 verifies 163
+spec phase ms/verify: groups 163 verify 77.995 accept+commit 1.667 on_accept 0.000 propose 13.173 observe 0.000 sum 92.836
+spec accept hist (n:k=count): 15:0=95 15:1=36 15:2=14 15:3=5 15:4=6 15:5=3 15:6=2 15:7=1 15:15=1
+speculative stats: session 1 sampled proposed 2430 accepted 137 verifies 162; totals proposed 2445 accepted 152 verifies 163
+[sample_diag] tested 314  mean p_trunc(draft) 0.4853  mean p_full(draft) 0.4676  mean top1 p_trunc 0.5886  draft==argmax 0.6465  draft in top-k/top-p set 0.9522
+native verify ms/verify: n 163 pack+begin 0.000 forward(issue+sync?) 76.922 get_output(wait+D2H) 1.039 finish 0.001
+### prose3 greedy nd=15
+[stats] prompt_tokens=1766 prefill_ms=2520.9 completion_tokens=300 decode_ms=3483.9 decode_tok_s=86.11
+speculative stats: session 2 greedy proposed 15 accepted 15 verifies 1; totals proposed 600 accepted 279 verifies 40
+spec phase ms/verify: groups 40 verify 90.485 accept+commit 0.663 on_accept 0.000 propose 13.829 observe 0.000 sum 104.977
+spec accept hist (n:k=count): 15:0=2 15:1=2 15:2=4 15:4=2 15:5=7 15:6=3 15:7=3 15:8=3 15:9=1 15:10=4 15:11=2 15:12=4 15:14=1 15:15=2
+speculative stats: session 1 greedy proposed 585 accepted 264 verifies 39; totals proposed 600 accepted 279 verifies 40
+native verify ms/verify: n 40 pack+begin 0.000 forward(issue+sync?) 89.317 get_output(wait+D2H) 1.043 finish 0.001
+### prose3 sampled nd=15
+[stats] prompt_tokens=1766 prefill_ms=2520.6 completion_tokens=300 decode_ms=11027.7 decode_tok_s=27.20
+speculative stats: session 2 sampled proposed 90 accepted 1 verifies 6; totals proposed 1935 accepted 177 verifies 129
+spec phase ms/verify: groups 129 verify 78.325 accept+commit 2.018 on_accept 0.000 propose 13.191 observe 0.000 sum 93.535
+spec accept hist (n:k=count): 15:0=62 15:1=25 15:2=16 15:3=9 15:4=6 15:5=2 15:6=5 15:7=3 15:8=1
+speculative stats: session 1 sampled proposed 1845 accepted 176 verifies 123; totals proposed 1935 accepted 177 verifies 129
+[sample_diag] tested 306  mean p_trunc(draft) 0.5832  mean p_full(draft) 0.5613  mean top1 p_trunc 0.6771  draft==argmax 0.7059  draft in top-k/top-p set 0.9444
+native verify ms/verify: n 129 pack+begin 0.000 forward(issue+sync?) 77.245 get_output(wait+D2H) 1.039 finish 0.001
+### A8k greedy nd=15
+[stats] prompt_tokens=7623 prefill_ms=11033.5 completion_tokens=300 decode_ms=6066.1 decode_tok_s=49.46
+speculative stats: session 2 greedy proposed 15 accepted 15 verifies 1; totals proposed 900 accepted 257 verifies 60
+spec phase ms/verify: groups 60 verify 94.337 accept+commit 0.444 on_accept 0.000 propose 18.218 observe 0.000 sum 112.999
+spec accept hist (n:k=count): 15:0=8 15:1=10 15:2=5 15:3=4 15:4=3 15:5=8 15:6=7 15:7=2 15:8=6 15:9=6 15:15=1
+speculative stats: session 1 greedy proposed 885 accepted 242 verifies 59; totals proposed 900 accepted 257 verifies 60
+native verify ms/verify: n 60 pack+begin 0.000 forward(issue+sync?) 93.218 get_output(wait+D2H) 1.035 finish 0.001
+### A8k sampled nd=15
+[stats] prompt_tokens=7623 prefill_ms=11083.9 completion_tokens=300 decode_ms=15080.8 decode_tok_s=19.89
+speculative stats: session 2 sampled proposed 45 accepted 4 verifies 3; totals proposed 2310 accepted 152 verifies 154
+spec phase ms/verify: groups 154 verify 84.938 accept+commit 1.736 on_accept 0.000 propose 16.749 observe 0.000 sum 103.424
+spec accept hist (n:k=count): 15:0=79 15:1=31 15:2=26 15:3=11 15:4=3 15:5=1 15:6=2 15:7=1
+speculative stats: session 1 sampled proposed 2265 accepted 148 verifies 151; totals proposed 2310 accepted 152 verifies 154
+[sample_diag] tested 306  mean p_trunc(draft) 0.4614  mean p_full(draft) 0.4420  mean top1 p_trunc 0.6196  draft==argmax 0.5817  draft in top-k/top-p set 0.9248
+native verify ms/verify: n 154 pack+begin 0.000 forward(issue+sync?) 83.856 get_output(wait+D2H) 1.047 finish 0.001
+### A16k greedy nd=15
+[stats] prompt_tokens=16167 prefill_ms=26176.0 completion_tokens=300 decode_ms=8776.7 decode_tok_s=34.18
+speculative stats: session 2 greedy proposed 15 accepted 15 verifies 1; totals proposed 1215 accepted 236 verifies 81
+spec phase ms/verify: groups 81 verify 95.649 accept+commit 0.349 on_accept 0.000 propose 21.169 observe 0.000 sum 117.167
+spec accept hist (n:k=count): 15:0=18 15:1=14 15:2=12 15:3=14 15:4=4 15:5=4 15:6=4 15:7=4 15:8=2 15:9=3 15:10=1 15:15=1
+speculative stats: session 1 greedy proposed 1200 accepted 221 verifies 80; totals proposed 1215 accepted 236 verifies 81
+native verify ms/verify: n 81 pack+begin 0.000 forward(issue+sync?) 94.547 get_output(wait+D2H) 1.037 finish 0.001
+### A16k sampled nd=15
+[stats] prompt_tokens=16167 prefill_ms=26314.6 completion_tokens=300 decode_ms=14757.4 decode_tok_s=20.33
+speculative stats: session 2 sampled proposed 75 accepted 2 verifies 5; totals proposed 2070 accepted 170 verifies 138
+spec phase ms/verify: groups 138 verify 91.438 accept+commit 1.931 on_accept 0.000 propose 20.652 observe 0.000 sum 114.020
+spec accept hist (n:k=count): 15:0=67 15:1=31 15:2=18 15:3=10 15:4=4 15:5=2 15:6=1 15:7=4 15:13=1
+speculative stats: session 1 sampled proposed 1995 accepted 168 verifies 133; totals proposed 2070 accepted 170 verifies 138
+[sample_diag] tested 308  mean p_trunc(draft) 0.5498  mean p_full(draft) 0.5312  mean top1 p_trunc 0.6651  draft==argmax 0.6396  draft in top-k/top-p set 0.9416
+native verify ms/verify: n 138 pack+begin 0.000 forward(issue+sync?) 90.367 get_output(wait+D2H) 1.031 finish 0.001
+DIAG_DONE

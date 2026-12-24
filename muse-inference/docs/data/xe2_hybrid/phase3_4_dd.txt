@@ -1,0 +1,25 @@
+2k greedy nd7 completion_tokens=10 decode_tok_s=25.74 verify: n 7 
+2k greedy nd15 completion_tokens=10 decode_tok_s=17.99 verify: n 7 
+2k greedy adaptive completion_tokens=10 decode_tok_s=23.97 verify: n 7 
+2k sampled nd7 completion_tokens=139 decode_tok_s=72.23 verify: n 36 
+2k sampled nd15 completion_tokens=256 decode_tok_s=42.30 verify: n 69 
+2k sampled adaptive completion_tokens=256 decode_tok_s=27.62 verify: n 164 
+8k greedy nd7 completion_tokens=256 decode_tok_s=53.35 verify: n 60 
+8k greedy nd15 completion_tokens=256 decode_tok_s=46.03 verify: n 55 
+8k greedy adaptive completion_tokens=256 decode_tok_s=50.63 verify: n 57 
+8k sampled nd7 completion_tokens=256 decode_tok_s=26.37 verify: n 129 
+8k sampled nd15 completion_tokens=256 decode_tok_s=19.24 verify: n 143 
+8k sampled adaptive completion_tokens=256 decode_tok_s=27.29 verify: n 126 
+16k greedy nd7 completion_tokens=256 decode_tok_s=45.09 verify: n 63 
+16k greedy nd15 completion_tokens=256 decode_tok_s=32.87 verify: n 72 
+16k greedy adaptive completion_tokens=256 decode_tok_s=39.54 verify: n 64 
+16k sampled nd7 completion_tokens=256 decode_tok_s=23.31 verify: n 127 
+16k sampled nd15 completion_tokens=256 decode_tok_s=19.28 verify: n 127 
+16k sampled adaptive completion_tokens=256 decode_tok_s=23.79 verify: n 111 
+30k greedy nd7 completion_tokens=250 decode_tok_s=39.05 verify: n 55 
+30k greedy nd15 completion_tokens=250 decode_tok_s=36.54 verify: n 55 
+30k greedy adaptive completion_tokens=250 decode_tok_s=31.64 verify: n 59 
+30k sampled nd7 completion_tokens=250 decode_tok_s=15.56 verify: n 137 
+30k sampled nd15 completion_tokens=250 decode_tok_s=18.21 verify: n 110 
+30k sampled adaptive completion_tokens=250 decode_tok_s=19.96 verify: n 106 
+DD_DONE

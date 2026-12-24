@@ -19,3 +19,5 @@ executorch/0008    SAMPLE_DIAG=1: target probability of each tested draft token 
 executorch/0010    host computes per-query valid key ranges with the attention mask and passes them to the FA node (op_params 8..10).
 0010 (ggml)        mask-aware flash attention in fattn-mkl.cpp: skip empty (chunk, query-tile) pairs, GEMMs on the key sub-range, 512-row tile,
                    128-key alignment; GGML_SYCL_FA_SKIP{,_TILE,_MIN_KV,_ALIGN,_GLOBAL,_VERIFY}, GGML_SYCL_FA_STATS. Long prompts +20..78 %.
+0011 (executorch) logit-dump request index in the record kind bits; (ggml) dump-matmul + fake-quant diagnostics (experimental-w4a8-requant branch)
+0012 (ggml) GGML_SYCL_MKL_FA_MIN_Q (default 12): fewest query rows that take the oneMKL attention pipeline (stock 32); see docs/data/xe2_hybrid/README.md
