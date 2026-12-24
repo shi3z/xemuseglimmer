@@ -1,0 +1,191 @@
+diff --git a/ggml/src/ggml-sycl/fattn-mkl.cpp b/ggml/src/ggml-sycl/fattn-mkl.cpp
+index 09b184c..ce0a6bc 100644
+--- a/ggml/src/ggml-sycl/fattn-mkl.cpp
++++ b/ggml/src/ggml-sycl/fattn-mkl.cpp
+@@ -355,6 +355,29 @@ static void mkl_fa_dequant_chunk(
+ //   pack GQA Q heads → MKL GEMM KQ → online softmax →
+ //   MKL GEMM VKQ → accumulate → normalize → scatter to dst
+ // ---------------------------------------------------------------------------
++// GGML_SYCL_FA_STATS=1: per layer class (0 = global, 1 = sliding window) counts of the query-tile x KV-chunk tiles run and skipped,
++// the K/V operand bytes of the tiles run vs. all tiles, and the synchronised wall time of the attention calls (this serialises the
++// queue: use it for the split, not for end-to-end timing). Printed at exit.
++struct mkl_fa_stats_t {
++    long   calls[2] = {0, 0}, tiles[2] = {0, 0}, skipped[2] = {0, 0};
++    double kv_bytes_run[2] = {0, 0}, kv_bytes_all[2] = {0, 0}, ms[2] = {0, 0};
++    ~mkl_fa_stats_t() {
++        if (calls[0] + calls[1] == 0) { return; }
++        for (int c = 0; c < 2; ++c) {
++            std::fprintf(stderr, "[fa-stats] %-7s calls %ld  tiles %ld  skipped %ld (%.1f%%)  kv_operand_GB run %.2f / all %.2f (%.1f%%)  attention_ms %.1f\n",
++                c ? "sliding" : "global", calls[c], tiles[c], skipped[c], tiles[c] ? 100.0 * skipped[c] / tiles[c] : 0.0,
++                kv_bytes_run[c] / 1e9, kv_bytes_all[c] / 1e9, kv_bytes_all[c] > 0 ? 100.0 * kv_bytes_run[c] / kv_bytes_all[c] : 0.0, ms[c]);
++        }
++    }
++};
++static mkl_fa_stats_t g_fa_stats;
++static long long * g_fa_violations = nullptr;  // device-visible counter of the GGML_SYCL_FA_SKIP_VERIFY check
++struct mkl_fa_verify_report_t {
++    sycl::queue * q = nullptr;
++    ~mkl_fa_verify_report_t() { if (g_fa_violations && q) { q->wait(); std::fprintf(stderr, "[fa-skip-verify] attended keys outside the run range: %lld\n", *g_fa_violations); } }
++};
++static mkl_fa_verify_report_t g_fa_verify_report;
++
+ void ggml_sycl_flash_attn_ext_mkl(ggml_backend_sycl_context & ctx, ggml_tensor * dst) {
+ 
+     const ggml_tensor * Q    = dst->src[0];
+@@ -373,6 +396,17 @@ void ggml_sycl_flash_attn_ext_mkl(ggml_backend_sycl_context & ctx, ggml_tensor *
+     memcpy(&logit_softcap, (const float *)KQV->op_params + 2, sizeof(float));
+ 
+     const float q_scale = scale;
++    static const bool fa_stats_on = std::getenv("GGML_SYCL_FA_STATS") != nullptr;
++    static const bool skip_verify = std::getenv("GGML_SYCL_FA_SKIP_VERIFY") != nullptr;
++    if (skip_verify && !g_fa_violations) {
++        g_fa_violations = sycl::malloc_shared<long long>(1, *ctx.stream());
++        *g_fa_violations = 0;
++        g_fa_verify_report.q = ctx.stream();
++    }
++    const int  fa_class = KQV->op_params[10] != 0 ? 1 : 0;
++    long fa_tiles = 0, fa_skipped = 0; double fa_bytes_run = 0, fa_bytes_all = 0;
++    std::chrono::steady_clock::time_point fa_t0;
++    if (fa_stats_on) { ctx.stream()->wait(); fa_t0 = std::chrono::steady_clock::now(); }
+ 
+     // --- Dimensions ---
+     const int DKQ        = (int)K->ne[0];
+@@ -394,8 +428,27 @@ void ggml_sycl_flash_attn_ext_mkl(ggml_backend_sycl_context & ctx, ggml_tensor *
+     // Query rows are processed in tiles of q_tile_rows so the score buffers
+     // (KQ_f32/S_f16 = q_tile_rows * chunk_size) stay bounded regardless of
+     // batch size. n_query_rows <= Q_TILE is a single tile (no extra work).
++    // Per-query key ranges [first, last) that the executor computed with the mask (see OffGraphUploads::Group::ranges),
++    // read through op_params[8..9]. With them, query tiles skip the KV chunks (and the parts of a chunk) that no row of the
++    // tile attends. Prefill-size steps only; GGML_SYCL_FA_SKIP=0 disables it.
++    const int32_t * key_ranges = nullptr;
++    {
++        static const bool skip_on = ggml_sycl_get_env("GGML_SYCL_FA_SKIP", 1) != 0;
++        // shorter KV: the finer tiles cost more than the skipped keys save (measured at 2k tokens)
++        static const int  skip_min_kv = ggml_sycl_get_env("GGML_SYCL_FA_SKIP_MIN_KV", 3072);
++        const uint64_t lo32 = (uint32_t) KQV->op_params[8];
++        const uint64_t hi32 = (uint32_t) KQV->op_params[9];
++        const uint64_t addr = lo32 | (hi32 << 32);
++        static const bool skip_global = ggml_sycl_get_env("GGML_SYCL_FA_SKIP_GLOBAL", 1) != 0;
++        const bool class_ok = skip_global || KQV->op_params[10] != 0;  // GGML_SYCL_FA_SKIP_GLOBAL=0: sliding-window layers only
++        if (skip_on && class_ok && addr != 0 && mask != nullptr && n_batch == 1 && n_query_rows >= 256 && n_kv >= skip_min_kv && mask->ne[1] >= n_queries) {
++            key_ranges = reinterpret_cast<const int32_t *>(addr);
++        }
++    }
++    static const int skip_align = ggml_sycl_get_env("GGML_SYCL_FA_SKIP_ALIGN", 128);
+     static int q_tile_env = ggml_sycl_get_env("GGML_SYCL_MKL_FA_Q_TILE", MKL_FA_Q_TILE);
+-    const int q_tile_rows = std::max(1, std::min(q_tile_env, n_query_rows));
++    static int q_tile_skip = ggml_sycl_get_env("GGML_SYCL_FA_SKIP_TILE", 512);
++    const int q_tile_rows = std::max(1, std::min(key_ranges ? q_tile_skip : q_tile_env, n_query_rows));
+ 
+     const int64_t wg_size = MKL_FA_WG_SIZE;
+ 
+@@ -577,18 +630,62 @@ void ggml_sycl_flash_attn_ext_mkl(ggml_backend_sycl_context & ctx, ggml_tensor *
+                 for (int q0 = 0; q0 < n_query_rows; q0 += q_tile_rows) {
+                     int q_rows = std::min(q_tile_rows, n_query_rows - q0);
+                     sycl::event kq_done, vkq_done;
++                    // Keys of this chunk that some row of the tile attends: [lo, hi) in absolute key index.
++                    int lo = chunk_start, hi = chunk_start + this_chunk;
++                    if (key_ranges) {
++                        int kmin = INT32_MAX, kmax = 0;
++                        for (int r = q0; r < q0 + q_rows; ++r) {
++                            const int qi = r % n_queries;
++                            if (key_ranges[2 * qi + 1] > key_ranges[2 * qi]) {
++                                kmin = std::min(kmin, key_ranges[2 * qi]);
++                                kmax = std::max(kmax, key_ranges[2 * qi + 1]);
++                            }
++                        }
++                        lo = std::max(lo, kmin);
++                        hi = std::min(hi, kmax);
++                        if (hi > lo && skip_align > 1) {
++                            // round outwards (to the chunk's own bounds) so that the GEMM operands stay aligned; the extra keys are masked
++                            lo = std::max(chunk_start, (lo / skip_align) * skip_align);
++                            hi = std::min(chunk_start + this_chunk, ((hi + skip_align - 1) / skip_align) * skip_align);
++                        }
++                        static const int fa_break = ggml_sycl_get_env("GGML_SYCL_FA_SKIP_BREAK", 0);  // test only: proves that the verify check fires
++                        if (fa_break > 0 && hi - lo > fa_break) { hi -= fa_break; }
++                        if (hi <= lo) {
++                            if (fa_stats_on) { ++fa_tiles; ++fa_skipped; fa_bytes_all += (double) q_rows * 0 + (double) this_chunk * (DKQ + DV) * 2; }
++                            continue;
++                        }
++                    }
++                    const int     sub = hi - lo;
++                    const int64_t off = lo - chunk_start;
++                    if (key_ranges && skip_verify && mask_batch) {
++                        // GGML_SYCL_FA_SKIP_VERIFY=1 (debug): count the mask entries of this tile that are attended (> -1e4) but lie outside the keys
++                        // [lo, hi) the tile will run. Expected: 0 for every tile.
++                        long long * viol = g_fa_violations;
++                        const sycl::half * mk = mask_batch;
++                        const int64_t mrs = mask_row_stride;
++                        const int c0 = chunk_start, c1 = chunk_start + this_chunk, qq0 = q0, nq = n_queries, rows = q_rows;
++                        const int klo = lo, khi = hi;
++                        stream->parallel_for(sycl::range<1>((size_t) rows * (size_t) (c1 - c0)), [=](sycl::id<1> id) {
++                            const int r = (int) (id[0] / (size_t) (c1 - c0)), k = c0 + (int) (id[0] % (size_t) (c1 - c0));
++                            if ((k < klo || k >= khi) && (float) mk[(int64_t) ((qq0 + r) % nq) * mrs + k] > -1e4f) {
++                                sycl::atomic_ref<long long, sycl::memory_order::relaxed, sycl::memory_scope::device> a(*viol);
++                                a.fetch_add(1);
++                            }
++                        });
++                    }
++                    if (fa_stats_on) { ++fa_tiles; fa_bytes_run += (double) sub * (DKQ + DV) * 2; fa_bytes_all += (double) this_chunk * (DKQ + DV) * 2; }
+ 
+                     // GEMM: KQ = Q_tile × K_chunk^T
+                     {
+                         MKL_TAKE_TIME(t0);
+                         kq_done = gemm(*stream,
+                             transpose::trans, transpose::nontrans,
+-                            this_chunk, q_rows, DKQ,
++                            sub, q_rows, DKQ,
+                             alpha,
+-                            K_chunk_f16_ptr, DKQ,
++                            K_chunk_f16_ptr + off * DKQ, DKQ,
+                             Q_head_f16_ptr + (int64_t)q0 * DKQ, DKQ,
+                             beta,
+-                            KQ_f32_ptr, this_chunk,
++                            KQ_f32_ptr, sub,
+                             std::vector<sycl::event>{*stream->ext_oneapi_get_last_event()});
+                         MKL_ACCUM(gemm_kq_time_us, t0);
+                     }
+@@ -599,7 +696,7 @@ void ggml_sycl_flash_attn_ext_mkl(ggml_backend_sycl_context & ctx, ggml_tensor *
+                             KQ_f32_ptr, S_f16_ptr,
+                             KQ_max_ptr, KQ_sum_ptr, VKQ_accum_ptr,
+                             q0, q_rows, n_queries, DV,
+-                            this_chunk, chunk_start,
++                            sub, lo,
+                             kvh_base_head,
+                             mask_batch, mask_head_stride,
+                             mask_row_stride, mask_n_heads,
+@@ -612,10 +709,10 @@ void ggml_sycl_flash_attn_ext_mkl(ggml_backend_sycl_context & ctx, ggml_tensor *
+                         MKL_TAKE_TIME(t0);
+                         vkq_done = gemm(*stream,
+                             transpose::nontrans, transpose::nontrans,
+-                            DV, q_rows, this_chunk,
++                            DV, q_rows, sub,
+                             alpha,
+-                            V_chunk_f16_ptr, DV,
+-                            S_f16_ptr, this_chunk,
++                            V_chunk_f16_ptr + off * DV, DV,
++                            S_f16_ptr, sub,
+                             beta,
+                             VKQ_chunk_ptr, DV,
+                             std::vector<sycl::event>{*stream->ext_oneapi_get_last_event()});
+@@ -655,6 +752,20 @@ void ggml_sycl_flash_attn_ext_mkl(ggml_backend_sycl_context & ctx, ggml_tensor *
+ 
+ #undef MKL_TAKE_TIME
+ #undef MKL_ACCUM
++    if (skip_verify && g_fa_violations) {
++        static long calls_seen = 0;
++        stream->wait();
++        if (++calls_seen % 200 == 0 || *g_fa_violations != 0) {
++            std::fprintf(stderr, "[fa-skip-verify] calls %ld: attended keys outside the run range so far: %lld\n", calls_seen, *g_fa_violations);
++        }
++    }
++    if (fa_stats_on) {
++        ctx.stream()->wait();
++        auto & g = g_fa_stats;
++        ++g.calls[fa_class]; g.tiles[fa_class] += fa_tiles; g.skipped[fa_class] += fa_skipped;
++        g.kv_bytes_run[fa_class] += fa_bytes_run; g.kv_bytes_all[fa_class] += fa_bytes_all;
++        g.ms[fa_class] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fa_t0).count();
++    }
+ 
+     if (do_print) {
+         const int64_t v_chunk_elems = V_is_K_view ? 0 : (int64_t)chunk_size * DV;

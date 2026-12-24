@@ -16,3 +16,6 @@ executorch/0006    MUSE_MAX_STEP_TOKENS=<n>: run-time override of the 511-row ch
 executorch/0007    runner: MUSE_PROMPT_LIST=<file>:<file> sends further prompts in one process (prefix-cache measurements).
 executorch/0008    SAMPLE_DIAG=1: target probability of each tested draft token (sampled DFlash acceptance analysis).
 0009 (ggml)        f16 activation-convert cache (prefill -1..2 %, bit-identical), GGML_SYCL_SHAPE_LOG, GGML_SYCL_XMX_GRF knobs.
+executorch/0010    host computes per-query valid key ranges with the attention mask and passes them to the FA node (op_params 8..10).
+0010 (ggml)        mask-aware flash attention in fattn-mkl.cpp: skip empty (chunk, query-tile) pairs, GEMMs on the key sub-range, 512-row tile,
+                   128-key alignment; GGML_SYCL_FA_SKIP{,_TILE,_MIN_KV,_ALIGN,_GLOBAL,_VERIFY}, GGML_SYCL_FA_STATS. Long prompts +20..78 %.

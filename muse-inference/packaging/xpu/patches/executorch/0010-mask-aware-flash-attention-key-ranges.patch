@@ -1,0 +1,108 @@
+Subject: mask-aware flash attention: per-query valid key ranges computed by the host (off-graph mask fill) and handed to the FA node
+
+diff -ruN a/backends/native/runtime/engine/ggml/GgmlExecutor.cpp b/backends/native/runtime/engine/ggml/GgmlExecutor.cpp
+--- a/backends/native/runtime/engine/ggml/GgmlExecutor.cpp
++++ b/backends/native/runtime/engine/ggml/GgmlExecutor.cpp
+@@ -3367,14 +3367,26 @@
+       mask.resize(
+           static_cast<size_t>(slots.tokens * group.keys) * sizeof(ggml_fp16_t));
+       auto* bias = reinterpret_cast<ggml_fp16_t*>(mask.data());
++      int32_t* range = group.ranges ? group.ranges->data() : nullptr;
++      const int64_t range_rows =
++          group.ranges ? static_cast<int64_t>(group.ranges->size() / 2) : 0;
+       for (int64_t i = 0; i < slots.tokens; ++i) {
+         const int64_t query = start + i;
++        int32_t first = std::numeric_limits<int32_t>::max();
++        int32_t last = 0;  // one past the last attended key
+         for (int64_t j = 0; j < group.keys; ++j) {
+           const int64_t key = positions[static_cast<size_t>(j)];
+-          bias[i * group.keys + j] = key >= 0 && key <= query &&
+-                  (group.window == 0 || query - key < group.window)
+-              ? attend
+-              : masked;
++          const bool on = key >= 0 && key <= query &&
++              (group.window == 0 || query - key < group.window);
++          bias[i * group.keys + j] = on ? attend : masked;
++          if (on) {
++            first = std::min(first, static_cast<int32_t>(j));
++            last = static_cast<int32_t>(j) + 1;
++          }
++        }
++        if (range && i < range_rows) {
++          range[2 * i] = first;
++          range[2 * i + 1] = last;
+         }
+       }
+       committed = plan;
+@@ -3419,9 +3431,19 @@
+         const int64_t row =
+             block_queries && !step->query_rows_only ? step->query_rows[i] : i;
+         const uint8_t* bits = step->mask_bits.data() + row * step->read_len;
++        int32_t first = std::numeric_limits<int32_t>::max();
++        int32_t last = 0;  // one past the last attended key
+         for (int64_t j = 0; j < group.keys; ++j) {
+-          bias[i * group.keys + j] =
+-              j < step->read_len && bits[j] != 0 ? attend : masked;
++          const bool on = j < step->read_len && bits[j] != 0;
++          bias[i * group.keys + j] = on ? attend : masked;
++          if (on) {
++            first = std::min(first, static_cast<int32_t>(j));
++            last = static_cast<int32_t>(j) + 1;
++          }
++        }
++        if (group.ranges && 2 * i + 1 < static_cast<int64_t>(group.ranges->size())) {
++          (*group.ranges)[2 * i] = first;
++          (*group.ranges)[2 * i + 1] = last;
+         }
+       }
+     }
+diff -ruN a/backends/native/runtime/engine/ggml/GgmlGraphBuilder.h b/backends/native/runtime/engine/ggml/GgmlGraphBuilder.h
+--- a/backends/native/runtime/engine/ggml/GgmlGraphBuilder.h
++++ b/backends/native/runtime/engine/ggml/GgmlGraphBuilder.h
+@@ -17,6 +17,7 @@
+ #include <unordered_set>
+ #include <utility>
+ #include <variant>
++#include <memory>
+ #include <vector>
+ 
+ #include <ggml-cpp.h>
+@@ -135,6 +136,10 @@
+     // F16 [queries, keys]: additive mask of the rows each query attends.
+     size_t mask = 0;
+     int64_t keys = 0;
++    // I32 [queries, 2]: the first and one past the last key each query attends (the executor refills it with the mask);
++    // flash attention reads it through the node's op_params to skip tiles that are masked out. Shared so that its
++    // address survives the group vector growing.
++    std::shared_ptr<std::vector<int32_t>> ranges;
+   };
+   // K/V rows the step writes.
+   int64_t tokens = 0;
+diff -ruN a/backends/native/runtime/engine/ggml/GgmlLowerAttention.cpp b/backends/native/runtime/engine/ggml/GgmlLowerAttention.cpp
+--- a/backends/native/runtime/engine/ggml/GgmlLowerAttention.cpp
++++ b/backends/native/runtime/engine/ggml/GgmlLowerAttention.cpp
+@@ -713,7 +713,9 @@
+         .layer = static_cast<int>(layer),
+         .rows = instance_.uploads.size(),
+         .mask = instance_.uploads.size() + 1,
+-        .keys = keys});
++        .keys = keys,
++        .ranges = std::make_shared<std::vector<int32_t>>(
++            static_cast<size_t>(2 * queries), 0)});
+     instance_.uploads.push_back(Upload{.tensor = rows});
+     instance_.uploads.push_back(Upload{.tensor = mask});
+     group = groups.end() - 1;
+@@ -776,6 +778,13 @@
+   }
+   const auto scale = static_cast<float>(float_arg(node, "scale", 5, 1.0));
+   ggml_tensor* result = attend(as_f32(q), k, v, mask, scale);
++  if (result->op == GGML_OP_FLASH_ATTN_EXT && group->ranges) {
++    // Where flash attention finds this step's per-query key ranges (see OffGraphUploads::Group::ranges).
++    const auto address = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(group->ranges->data()));
++    result->op_params[8] = static_cast<int32_t>(address & 0xffffffffu);
++    result->op_params[9] = static_cast<int32_t>(address >> 32);
++    result->op_params[10] = static_cast<int32_t>(window);  // 0: global layer (diagnostics and per-class dispatch)
++  }
+   // attend returns [Dv, H, T, B]; torch order is [B, H, T, Dv].
+   TensorRef out{
+       ggml_permute(ctx, result, 0, 2, 1, 3),

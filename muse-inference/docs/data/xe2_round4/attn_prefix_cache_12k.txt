@@ -1,0 +1,14 @@
+== prefix cache 12k, attention B
+[stats] prompt_tokens=10287 prefill_ms=17051.8 
+[list 1] prompt_tokens=10826 prefill_ms=13451.6 
+[list 2] prompt_tokens=10724 prefill_ms=3922.1 
+[list 3] prompt_tokens=10268 prefill_ms=573.4 
+[list 4] prompt_tokens=11001 prefill_ms=33933.7 
+[list 5] prompt_tokens=10287 prefill_ms=66.7 
+== prefix cache 12k, attention C
+[stats] prompt_tokens=10287 prefill_ms=15022.1 
+[list 1] prompt_tokens=10826 prefill_ms=10398.9 
+[list 2] prompt_tokens=10724 prefill_ms=3262.2 
+[list 3] prompt_tokens=10268 prefill_ms=531.4 
+[list 4] prompt_tokens=11001 prefill_ms=22921.5 
+[list 5] prompt_tokens=10287 prefill_ms=69.0 

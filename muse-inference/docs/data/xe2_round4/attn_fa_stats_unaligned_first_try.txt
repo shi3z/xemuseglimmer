@@ -1,0 +1,24 @@
+== 8192 B
+[stats] prompt_tokens=6941 prefill_ms=10450.3 
+[fa-stats] global  calls 52  tiles 5668  skipped 0 (0.0%)  kv_operand_GB run 14.35 / all 14.35 (100.0%)  attention_ms 728.6
+[fa-stats] sliding calls 156  tiles 17004  skipped 0 (0.0%)  kv_operand_GB run 43.04 / all 43.04 (100.0%)  attention_ms 2271.3
+== 8192 C
+[stats] prompt_tokens=6941 prefill_ms=10322.6 
+[fa-stats] global  calls 52  tiles 4108  skipped 0 (0.0%)  kv_operand_GB run 9.96 / all 12.30 (81.0%)  attention_ms 784.0
+[fa-stats] sliding calls 156  tiles 12324  skipped 0 (0.0%)  kv_operand_GB run 18.14 / all 36.91 (49.1%)  attention_ms 2202.0
+== 16384 B
+[stats] prompt_tokens=14478 prefill_ms=26154.4 
+[fa-stats] global  calls 104  tiles 18616  skipped 0 (0.0%)  kv_operand_GB run 53.12 / all 53.12 (100.0%)  attention_ms 2573.5
+[fa-stats] sliding calls 312  tiles 55848  skipped 0 (0.0%)  kv_operand_GB run 159.35 / all 159.35 (100.0%)  attention_ms 8119.9
+== 16384 C
+[stats] prompt_tokens=14478 prefill_ms=24310.6 
+[fa-stats] global  calls 104  tiles 17056  skipped 1248 (7.3%)  kv_operand_GB run 44.52 / all 51.07 (87.2%)  attention_ms 4026.8
+[fa-stats] sliding calls 312  tiles 51168  skipped 14196 (27.7%)  kv_operand_GB run 45.67 / all 153.21 (29.8%)  attention_ms 5061.4
+== 32768 B
+[stats] prompt_tokens=29719 prefill_ms=72336.6 
+[fa-stats] global  calls 195  tiles 61880  skipped 0 (0.0%)  kv_operand_GB run 203.39 / all 203.39 (100.0%)  attention_ms 9405.2
+[fa-stats] sliding calls 585  tiles 185640  skipped 0 (0.0%)  kv_operand_GB run 610.17 / all 610.17 (100.0%)  attention_ms 30132.7
+== 32768 C
+[stats] prompt_tokens=29719 prefill_ms=57489.6 
+[fa-stats] global  calls 195  tiles 60320  skipped 3744 (6.2%)  kv_operand_GB run 186.80 / all 201.34 (92.8%)  attention_ms 14491.7
+[fa-stats] sliding calls 585  tiles 180960  skipped 94302 (52.1%)  kv_operand_GB run 101.25 / all 604.03 (16.8%)  attention_ms 10547.0
