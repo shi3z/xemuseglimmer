@@ -1,0 +1,44 @@
+diff --git a/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp b/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp
+--- a/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp
++++ b/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp
+@@ -189,6 +189,40 @@
+     if (auto error = handle.error())
+       throw std::runtime_error(error->message);
+     std::cout << '\n';
++    // Diagnostic: MUSE_PROMPT_LIST=<file>:<file>... sends further prompts after the first, one new session each, in this
++    // process, so prefix-cache hits (--prefix_cache_entries) can be measured.
++    if (const char* list = std::getenv("MUSE_PROMPT_LIST")) {
++      if (!std::getenv("MUSE_KEEP_SESSIONS")) batching_runtime->runtime->close_session_async("solo").get();
++      const std::string all(list);
++      int idx = 0;
++      for (size_t pos = 0; pos <= all.size();) {
++        const size_t next = all.find(':', pos);
++        const std::string file = all.substr(pos, next == std::string::npos ? std::string::npos : next - pos);
++        pos = next == std::string::npos ? all.size() + 1 : next + 1;
++        if (file.empty()) continue;
++        std::ifstream in(file, std::ios::binary);
++        FLAGS_prompt.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++        const std::string sid = "s" + std::to_string(++idx);
++        auto req = make_prompt_request(batching_runtime->backend.preparation->image_limits.max_encoded_bytes);
++        if (auto error = batching_runtime->runtime->open_session_async(sid).get())
++          throw std::runtime_error(error->message);
++        llm::serving::PromptPreparation prep =
++            [req = std::move(req), spec = batching_runtime->backend.preparation](
++                const llm::serving::PromptPreparationContext& context) {
++              return llm::prepare_muse_glimmer_prompt(req, context, spec);
++            };
++        auto gen = batching_runtime->runtime->generate(
++            sid, std::move(prep), options, [idx](llm::serving::GenerationEvent event) {
++              if (auto* done = std::get_if<llm::serving::TerminalEvent>(&event)) {
++                const auto& st = done->stats;
++                std::fprintf(stderr, "[list %d] prompt_tokens=%zu prefill_ms=%.1f completion_tokens=%zu\n", idx,
++                    st.prompt_tokens, st.prefill_ms, st.completion_tokens);
++              }
++            });
++        if (auto* h = std::get_if<llm::serving::RequestHandle>(&gen)) h->wait();
++        if (!std::getenv("MUSE_KEEP_SESSIONS")) batching_runtime->runtime->close_session_async(sid).get();
++      }
++    }
+     return 0;
+   } catch (const std::exception& error) {
+     std::cerr << "batching runner failed: " << error.what() << '\n';

@@ -476,3 +476,59 @@ override bypasses the package's declared bound). Not measured: GEMM/dequant coun
 Remaining: dequant 23 % of a 507-row chunk becomes ~6 % at 2048; the rest of the gap to 1000 tok/s is attention and elementwise kernels (see 4.2), so Phase 2 targets those, not the GEMM.
 Raw data: `docs/data/xe2_round4/cs_*.jsonl`, `chunk_decode_acceptance.txt`; graphs `prefill_vs_chunk_size`, `before_vs_after_chunk`, `peak_vram_vs_chunk_size`; script `chunk_plots.py`.
 Reproduce: `prefill_bench.py ... --env MUSE_MAX_STEP_TOKENS=2048` (patches 0004-0006).
+
+## Round 5, Phase 2-3: what is left after the chunk change (GPU time, 6,941-token prompt, chunk 2048, unitrace)
+| part | ms | share |
+|---|---|---|
+| library FP16 GEMM | 6153 | 60.3 % (= 63 TFLOPS effective, 56 GFLOP/token) |
+| flash attention | 1597 | 15.7 % |
+| other (swiglu 272, rms_norm 283, f32 copy 128, memcpy ...) | 1066 | 10.4 % |
+| Q4_K -> FP16 dequantisation (1664 calls = 4 chunks x 416) | 730 | 7.2 % |
+| f32 -> f16 activation convert | 614 | 6.0 % |
+| fused XMX (lm_head, GLU tails) | 41 | 0.4 % |
+(GPU busy 10.2 s of 10.74 s TTFT.)
+
+**Phase 2 (dequant alone): deferred by measurement.** Dequant fell from 23 % to 7.2 % with the larger chunk. Reaching 100 % of the memory bandwidth (an unreachable bound, today ~60 %)
+would save 0.27 s of 10.7 s = 2.5 %, and the only kernel rewrite tried (16-byte loads / 32-byte stores, Round 4) was 14-16 % slower. Not pursued. The activation convert (6 %) and the
+elementwise group (10 %) are now of the same size; fusing the f32->f16 convert into the preceding norm/swiglu is the larger, still untested, item (<= 6 %).
+
+**Phase 3 (integer DPAS): analysis only, no new benchmark.** Q4_K weights are w = d*sc_g*q - dmin*m_g with q in 0..15 and 6-bit scale/min per group of 32 along K. It decomposes exactly as
+sum_k a_k w_k = sum_g [ d*sc_g * (sum q*a)_g - dmin*m_g * (sum a)_g ]: an int8 DPAS (K=32 per instruction) of q against the q8_1 activations plus a correction from the activation group sums.
+That is what the existing fused kernel already does (W4 stored, A8 activations, exact apart from the q8_1 activation rounding that decode already accepts). Because the scale changes every 32 values of K, every DPAS
+result must be converted to float and scaled before it is accumulated; the library GEMM cannot do that, and folding d*sc into int8 weights does not fit (63*15 = 945 > 127).
+Measured: this kernel saturates at 29 TFLOPS for any N vs 55-67 for the FP16 library GEMM including the dequantisation, so the per-group convert/scale ALU work, not the DPAS rate,
+is the limit. W4A4 would need 4-bit activations (a quality change, not tested). Conclusion: no exact integer path is expected to beat the FP16 library GEMM for prefill; decode (bandwidth-bound) keeps the fused kernel.
+The raw int8 DPAS peak of the B60 was not measured here.
+
+## Round 5, Phase 4: prefix cache (existing mechanism)
+The runtime already has a prefix cache (`-prefix_cache_entries`, `-prefix_checkpoint_interval`, `-prefix_capture_slots`, `-prefix_checkpoint_prompt_end initial|every`) that snapshots session KV at checkpoints
+and reuses the longest checkpoint that is a prefix of a new prompt. It had never been exercised in this project. Patch 0007 adds `MUSE_PROMPT_LIST=<file>:<file>` to the runner so several prompts run in one process
+(sessions are closed after each request; leaving finished sessions open made unrelated requests 2x slower: 5.3 -> 10.3 s over six requests, so that is a harness pitfall, not a cache effect).
+
+Setup: 3.6k-token base prompt A, chunk 2048, warm process, one run per cell (TTFT in ms, engine `prefill_ms`; hit % = shared fraction of prompt tokens; a hit can only start at a stored checkpoint):
+| case | cache off | every prompt end, 4 entries | interval 1024, 4 slots | interval 512, 8 slots | interval 256, 4 slots |
+|---|---|---|---|---|---|
+| first request (stores) | 4975 | 4990 | 5310 | 5938 | 7638 |
+| unrelated prompt (0 %) | 5435 | 6717 | 7010 | 8085 | 8763 |
+| 50 % shared | 5332 | 3039 | 3277 | 3858 | 4555 |
+| 90 % shared | 5048 | 956 | 1022 | 1072 | 4105 |
+| 99 % shared | 5032 | 219 | 998 | 172 | 1064 |
+| history + ~100 new tokens (97 %) | 5267 | 458 | 1086 | 437 | 539 |
+| turn 2 = history + 100 tokens | - | 504 | 1229 | 487 | - |
+| identical prompt resubmitted (100 %) | - | 50 | 1218 | 480 | - |
+
+Reading: this is cache-hit speed-up, not kernel speed-up (the 0 % row shows the pure prefill is unchanged or slower). Conversation-style traffic (system prompt + tools + history + new turn, 97-100 % shared) falls from ~5 s to
+0.05-0.5 s TTFT with `prompt_end=every`, the best configuration here; partial hits (50 %, 90 %) are limited by checkpoint granularity (every-mode only stores whole prompt ends, so 50 % saves 43 %,
+90 % saves 81 % via the earlier request's end). Cost of a miss: +1.3 s (+24 %) with `every`, +1.6-3.3 s with periodic checkpoints; interval 256 is clearly too expensive. Peak VRAM with the cache and the
+number of sessions was not measured (each entry is a full KV snapshot). Only text prompts and one run per cell, so differences below ~10 % are not significant.
+Recommendation for Claude Code / agent traffic: `-prefix_cache_entries 4 -prefix_checkpoint_prompt_end every`.
+Graph: `prefix_cache_hit_vs_ttft`; data: `docs/data/xe2_round4/prefix_cache.json`.
+
+## Round 5, Phase 5: why sampled DFlash accepts only 14-24 % (code reading, not a new measurement)
+`speculative_executor.cpp` documents the rule: drafts are **greedy** (the drafter proposes its argmax chain) and a draft token is accepted when **the target's own seeded draw at that position equals it**
+(`samples_by_position`: the draw depends only on the session seed and the position, so the output is identical to plain sampled decoding with the same seed and the distribution is untouched).
+Expected acceptance of a token is therefore p_target(draft token) after temperature 1.0 / top_k 64 / top_p 0.95, not min(1, p/q) with residual resampling. On text where the target's top token holds 20-30 % of the mass
+(code comments, prose) that gives exactly the observed 14-24 %; for greedy decoding the same token is accepted whenever it is the argmax, hence 50-80 %. So the low rate is a property of the scheme and the data (high-entropy
+distributions), not an implementation bug, and no change to the target distribution is involved.
+Not done: a distribution-level measurement (log p_target(draft token) at verify and compare with the measured acceptance), and any alternative acceptance rule. Standard rejection sampling with a *sampled* draft would raise acceptance to
+sum_x min(p, q) but needs the draft distribution q, changes the seed-to-output mapping, and is a re-implementation, which is out of scope.

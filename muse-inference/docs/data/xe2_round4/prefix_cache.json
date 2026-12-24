@@ -1,0 +1,53 @@
+{
+ "ttft_ms": {
+  "off": {
+   "new": 5435,
+   "h50": 5332,
+   "h90": 5048,
+   "h99": 5032,
+   "add": 5267
+  },
+  "interval256,slots4": {
+   "new": 8763,
+   "h50": 4555,
+   "h90": 4105,
+   "h99": 1064,
+   "add": 539
+  },
+  "interval1024,slots4": {
+   "new": 7010,
+   "h50": 3277,
+   "h90": 1022,
+   "h99": 998,
+   "add": 1086,
+   "A2": 1229,
+   "A3": 1218
+  },
+  "prompt-end(every),entries4": {
+   "new": 6717,
+   "h50": 3039,
+   "h90": 956,
+   "h99": 219,
+   "add": 458,
+   "A2": 504,
+   "A3": 50
+  },
+  "interval512,slots8": {
+   "new": 8085,
+   "h50": 3858,
+   "h90": 1072,
+   "h99": 172,
+   "add": 437,
+   "A2": 487,
+   "A3": 480
+  }
+ },
+ "first_request_ms": {
+  "off": 4975,
+  "interval256,slots4": 7638,
+  "interval1024,slots4": 5310,
+  "prompt-end(every),entries4": 4990,
+  "interval512,slots8": 5938
+ },
+ "note": "3.6k-token prompts, one run each, MUSE_MAX_STEP_TOKENS=2048; A3 is a resubmission of A2 (100% hit); cache-off rows exist only for the first five cases"
+}
