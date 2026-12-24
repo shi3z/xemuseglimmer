@@ -651,3 +651,33 @@ Prefill GEMM shapes of this model (`GGML_SYCL_SHAPE_LOG=1`, Q4_K, K x M): 6656x1
 **Correction (same section).** The raw library GEMM depends strongly on N: at N=402 it reaches only 71 / 61 / 54 TFLOPS (6656x19968-class shapes, 19968x6656, 4096x6656), at N=1659 85 / 86 / 81, at N=2048 92 / 90 / 86. The 6,941-token prompt runs chunks of 2048 + 2048 + 2048 + 797 rows and the unitrace average (55-67 TFLOPS) mixes these, so most of the apparent "engine vs raw" gap is the library's own N-dependence (last, short chunk), not an engine defect. Likely remaining gain from the GEMM schedule is therefore small (a few percent); a prompt length that is a multiple of the chunk size would run closer to 85-90 TFLOPS. An uneven chunk split (e.g. 1735 x 4 instead of 2048 x 3 + 797) is the one cheap idea left; not measured.
 
 **Even chunk split (measured, failed).** 6,941 tokens, plain, warm, median of 3: chunk 2044 (2048,2048,2048,797 rows) 9.58 s = 724 tok/s; chunk 1736 (4 near-equal chunks, `MUSE_MAX_STEP_TOKENS=1740`) 9.82 s = 707 tok/s (-2.4 %). Smaller GEMMs cost more than the short last chunk does; the chunk of 2048 stays. Data: `data/xe2_round4/chunk_even_*.jsonl`.
+
+# Experiment: W4A8 integer DPAS with the Q4_K weights kept (branch `experimental-w4a8`, tag `stable-fp16-prefill-ac6cf06` = last stable FP16 state)
+
+Phase 1 (decomposition, CPU reference) and Phase 2 (minimal kernel, micro-benchmark) only. No model conversion or re-export; no weight was re-quantised (`weights_unchanged: true` in every run: the Q4_K bytes are compared before and after).
+
+## Phase 1: exact integer decomposition of Q4_K x Q8_K-style activations
+
+A Q4_K super-block (256 weights, 8 sub-blocks of 32) is `w = d*sc_j*q - dmin*m_j` (q 0..15, sc_j and m_j 6 bit). With activations quantised per 256 values (`y` int8, scale `dy`, sub-block sums `bsum_j`):
+`sum_k w*dy*y = dy * ( d * sum_j sc_j (q.y)_j - dmin * sum_j m_j * bsum_j )` - exact, no approximation besides the activation rounding.
+DPAS is s8 x s8 -> s32 and `sc_j*q` reaches 945, so `sc_j = 8*a_j + b_j` (3 bit parts): `sum_j sc_j (q.y)_j = 8 * sum_j (a_j q).y_j + sum_j (b_j q).y_j`, with `a_j q`, `b_j q` <= 105 (int8, exact). Both sums run as DPAS accumulator chains without ALU work between the DPAS of a super-block; the min term is one more DPAS with K = 8 (`m_j` against `bsum_j = 64*h + l`, two int8 parts). Per super-block and 8 columns x 16 rows: 16 + 2 DPAS and the correction `S = 8*accHi + accLo; M = 64*mh + ml; out += dy*(d*S - dmin*M)`. The weights stay 4 bit in memory (reversible repack: nibbles in DPAS B order, 6 bit scales and mins as bytes, d, dmin; 8 % larger than Q4_K) and are expanded to the two int8 planes in registers once per weight tile and reused for all activation blocks. 4 bit weights cannot be fed to the int8 DPAS directly in this scheme (the scales have to be applied); they are widened to int8 in registers.
+CPU reference (`bench/w4a8_dpas_bench.cpp`, `cpu_ref`): in double precision (R1) dequantised weights x fp32 activations, (R2) dequantised weights x dequantised int8 activations, (R3) the integer scheme above. R3 equals R2 to a relative RMSE of 2.5e-8 (float rounding only): **the decomposition is exact**. The GPU kernel equals R3 to 1.1e-7.
+
+## Phase 2: measured, Q4_K 6656 x 19968 (the FFN shape of the model; weight values synthetic, Gaussian quantised by ggml; shape real), warm, median of 15, Arc Pro B60
+
+Total time includes activation quantisation (scale, int8, sub-block sums), weight unpack, integer DPAS, int32 accumulation, scale/min correction and the float output; reading fp32 activations from VRAM. Baselines are the engine's own paths measured with `bench/wide_gemm_bench` (dequantisation and conversion included).
+
+| N | library: Q4_K -> FP16 -> oneMKL | fused FP16 dequant-GEMM (existing) | W4A8 integer DPAS (total) | of which activation quantisation | W4A8 vs library |
+|---|---|---|---|---|---|
+| 128 | 1.71 ms (19.9 TFLOPS) | 1.18 ms (28.9) | **0.76 ms (44.7)** | 0.06 ms | x2.25 faster |
+| 512 | **2.44 ms (55.7)** | 4.78 ms (28.5) | 3.06 ms (44.5) | 0.20 ms | x0.80 |
+| 1024 | **4.03 ms (67.6)** | 9.66 ms (28.2) | 6.32 ms (43.1) | 0.54 ms | x0.64 |
+| 2048 | **7.54 ms (72.2)** | 19.86 ms (27.4) | 12.81 ms (42.5) | 1.06 ms | x0.59 |
+
+Accuracy of this kernel (Gaussian x 20 activations with outlier channels x12, 64 sampled rows, versus fp32 activations and dequantised weights): relative RMSE 1.4e-2, cosine 0.9999, max |err| 0.36. This is the activation-rounding error of per-256-block int8 and is **not yet the model-activation evaluation requested in Phase 3** (synthetic activations only; do not read it as a quality result).
+Settings: 4 column blocks (32 columns) per thread, 256-GRF mode, launches of 512 columns (activation slice stays in L2; one launch of 2048 columns drops to 37 TFLOPS). Column-block sweep (1/2/3/4/5/6/8): 4 is best (`w4a8_dpas_nb_sweep.jsonl`).
+
+**Ceiling.** Removing the nibble extraction and the scale multiplies (ablation, wrong results) gives only 53 TFLOPS at N=2048 (46 at N=512), so the weight-unpack ALU is *not* the main limit. The structure itself is: 18 int8 DPAS per 8 sub-blocks (the two planes cost 2x the DPAS count), activation loads and the correction. A pure DPAS bound would be 175 TOPS x 8/18 = 78 TFLOPS, the library already reaches 72 including dequantisation. So even a perfectly scheduled version of this decomposition could not be more than ~8 % faster than the library at N=2048.
+
+**Conclusion of Phase 2 (measured).** Integer DPAS with the unchanged Q4_K weights is feasible and exact, and it is the fastest path for narrow N (N=128: 2.25x over the library, 1.5x over the fused FP16 kernel; both current paths are weak at N = 81-256), but for the prefill chunk sizes that dominate (N >= 512) it is 20-40 % *slower* than the library GEMM, and its ceiling is close to the library. Phase 4 (applying it to the model) is **not recommended**: the only winning range (N 81-256) is the tail chunk of a prompt, a few percent of prefill time. Remaining ideas, none tried: FP16 DPAS with exact integer operands (`sc*q` fits fp16; same DPAS count as the library), 4-bit DPAS operands (precision and rate on Xe2 not verified), or fusing dequantisation into the oneMKL call (not possible with the library).
+Graph: `img/xe2_w4a8/w4a8_vs_fp16_paths.{png,svg}`. Reproduce: `icpx -fsycl -O2 -std=c++17 bench/w4a8_dpas_bench.cpp -I<llama.cpp>/ggml/include -L<ggml-base dir> -lggml-base`, then `W4A8_COLS_PER_LAUNCH=512 w4a8_dpas_bench 1 6656 19968 128,512,1024,2048 4 15 64` (`-DABL_NO_UNPACK` for the ablation); baselines `wide_gemm_bench <backend dir> SYCL1 q4_K 6656 19968 0 128,512,1024,2048` (with `GGML_SYCL_XMX_MAX_COLS=4096` for the fused kernel). Raw data: `data/xe2_w4a8/`.
