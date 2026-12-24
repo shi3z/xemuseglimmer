@@ -1,0 +1,32 @@
+tile256 8k [stats] prompt_tokens=7623 prefill_ms=10613.5 
+tile256 8k [list 1] prompt_tokens=7646 prefill_ms=170.1 
+tile256 8k [list 2] prompt_tokens=7654 prefill_ms=138.8 
+tile256 8k [list 3] prompt_tokens=7687 prefill_ms=250.2 
+tile256 8k [list 4] prompt_tokens=7746 prefill_ms=878.4 
+tile256 8k [list 5] prompt_tokens=7911 prefill_ms=652.2 
+tile256 8k [list 6] prompt_tokens=8212 prefill_ms=1033.9 
+tile256 8k [list 7] prompt_tokens=8797 prefill_ms=1898.9 
+tile256 16k [stats] prompt_tokens=16167 prefill_ms=24827.4 
+tile256 16k [list 1] prompt_tokens=16189 prefill_ms=220.0 
+tile256 16k [list 2] prompt_tokens=16197 prefill_ms=189.7 
+tile256 16k [list 3] prompt_tokens=16230 prefill_ms=341.9 
+tile256 16k [list 4] prompt_tokens=16289 prefill_ms=770.4 
+tile256 16k [list 5] prompt_tokens=16454 prefill_ms=698.5 
+tile256 16k [list 6] prompt_tokens=16755 prefill_ms=1159.8 
+tile256 16k [list 7] prompt_tokens=17340 prefill_ms=2175.7 
+tile256 32k [stats] prompt_tokens=32454 prefill_ms=57267.3 
+tile256 32k [list 1] prompt_tokens=32476 prefill_ms=317.0 
+tile256 32k [list 2] prompt_tokens=32484 prefill_ms=285.8 
+tile256 32k [list 3] prompt_tokens=32517 prefill_ms=525.3 
+tile256 32k [list 4] prompt_tokens=32576 prefill_ms=1152.6 
+tile256 32k [list 5] prompt_tokens=32741 prefill_ms=833.1 
+tile256 32k [list 6] prompt_tokens=33042 prefill_ms=1433.3 
+tile256 32k [list 7] prompt_tokens=33627 prefill_ms=2712.0 
+tile256 60k [stats] prompt_tokens=61338 prefill_ms=130487.6 
+tile256 60k [list 1] prompt_tokens=61361 prefill_ms=417.3 
+tile256 60k [list 2] prompt_tokens=61369 prefill_ms=473.4 
+tile256 60k [list 3] prompt_tokens=61402 prefill_ms=884.8 
+tile256 60k [list 4] prompt_tokens=61461 prefill_ms=1862.6 
+tile256 60k [list 5] prompt_tokens=61626 prefill_ms=1047.9 
+tile256 60k [list 6] prompt_tokens=61927 prefill_ms=1880.4 
+tile256 60k [list 7] prompt_tokens=0 prefill_ms=0.0 

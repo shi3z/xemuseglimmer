@@ -87,72 +87,86 @@ static void quant_act(sycl::queue & q, const float * x, int8_t * yq, int8_t * ym
     }).wait();
 }
 
-template <int NB>
+// TR weight tiles (16 rows each) x NB column blocks (8 columns each) per thread: the activation block of a (sub-block, column block) is loaded once and
+// multiplied with TR weight tiles, which cuts the L2 traffic of the activations (the first version, TR = 1, was bound by it).
+template <int NB, int TR>
 static sycl::event gemm(sycl::queue & q, const uint8_t * W, const int8_t * yq, const int8_t * ymin, const float * dy, float * out, int M, int N, int bpr) {
-    const int ntiles = M / 16, ncg = (N + 8 * NB - 1) / (8 * NB);
+    const int ntiles = M / 16 / TR, ncg = (N + 8 * NB - 1) / (8 * NB);
     return q.parallel_for(sycl::range<1>((size_t) ntiles * ncg),
         sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>},
         [=](sycl::id<1> id) SYCL_ESIMD_KERNEL {
-            const int t = (int) (id[0] / ncg), cg = (int) (id[0] % ncg), cb0 = cg * NB;
-            simd<float, NB * 128> oacc = 0.f;
+            const int t0 = (int) (id[0] / ncg) * TR, cg = (int) (id[0] % ncg), cb0 = cg * NB;
+            constexpr int NA = TR * NB * 128;
+            simd<float, NA> oacc = 0.f;
             for (int blk = 0; blk < bpr; ++blk) {
-                const uint8_t * wb = W + ((size_t) t * bpr + blk) * TB;
-                simd<int, NB * 128> aH = 0, aL = 0;
+                simd<int, NA> aH = 0, aL = 0;
 #pragma unroll
                 for (int c = 0; c < 4; ++c) {
-                    simd<uint32_t, 128> x = block_load<uint32_t, 128>((const uint32_t *) (wb + c * 512));
+                    simd<uint32_t, 128> x[TR];
+#pragma unroll
+                    for (int tr = 0; tr < TR; ++tr) x[tr] = block_load<uint32_t, 128>((const uint32_t *) (W + ((size_t) (t0 + tr) * bpr + blk) * TB + c * 512));
 #pragma unroll
                     for (int h = 0; h < 2; ++h) {
                         const int j = 2 * c + h;
-#ifdef ABL_NO_UNPACK   // ablation (wrong results): no nibble extraction and no scale multiply, to see the DPAS + activation-load bound
-                        simd<uint32_t, 128> wa = x ^ (uint32_t) j, wbv = x + (uint32_t) j;
-                        simd<uint32_t, 128> qv = x;
-#else
-                        simd<uint32_t, 128> qv = h == 0 ? (x & 0x0F0F0F0Fu) : ((x >> 4) & 0x0F0F0F0Fu);
-                        simd<uint32_t, 16>  a32 = convert<uint32_t>(block_load<uint8_t, 16>(wb + O_A + j * 16));
-                        simd<uint32_t, 16>  b32 = convert<uint32_t>(block_load<uint8_t, 16>(wb + O_B + j * 16));
-                        simd<uint32_t, 128> wa = qv * a32.template replicate<8>();
-                        simd<uint32_t, 128> wbv = qv * b32.template replicate<8>();
-#endif
-                        simd<int8_t, 512>   Ba = wa.template bit_cast_view<int8_t>();
-                        simd<int8_t, 512>   Bb = wbv.template bit_cast_view<int8_t>();
+                        simd<int8_t, 512> Ba[TR], Bb[TR];
+#pragma unroll
+                        for (int tr = 0; tr < TR; ++tr) {
+                            const uint8_t * wb = W + ((size_t) (t0 + tr) * bpr + blk) * TB;
+                            simd<uint32_t, 128> qv = h == 0 ? (x[tr] & 0x0F0F0F0Fu) : ((x[tr] >> 4) & 0x0F0F0F0Fu);
+                            simd<uint32_t, 16>  a32 = convert<uint32_t>(block_load<uint8_t, 16>(wb + O_A + j * 16));
+                            simd<uint32_t, 16>  b32 = convert<uint32_t>(block_load<uint8_t, 16>(wb + O_B + j * 16));
+                            simd<uint32_t, 128> wa = qv * a32.template replicate<8>();
+                            simd<uint32_t, 128> wbv = qv * b32.template replicate<8>();
+                            Ba[tr] = wa.template bit_cast_view<int8_t>();
+                            Bb[tr] = wbv.template bit_cast_view<int8_t>();
+                        }
 #pragma unroll
                         for (int cb = 0; cb < NB; ++cb) {
                             simd<int8_t, 256> A = block_load<int8_t, 256>(yq + ((((size_t) (cb0 + cb) * bpr + blk) * 8 + j) * 256));
-                            auto ah = aH.template select<128, 1>(cb * 128);
-                            auto al = aL.template select<128, 1>(cb * 128);
-                            ah = xmx::dpas<8, 8, int>(simd<int, 128>(ah), Ba, A);
-                            al = xmx::dpas<8, 8, int>(simd<int, 128>(al), Bb, A);
+#pragma unroll
+                            for (int tr = 0; tr < TR; ++tr) {
+                                auto ah = aH.template select<128, 1>((tr * NB + cb) * 128);
+                                auto al = aL.template select<128, 1>((tr * NB + cb) * 128);
+                                ah = xmx::dpas<8, 8, int>(simd<int, 128>(ah), Ba[tr], A);
+                                al = xmx::dpas<8, 8, int>(simd<int, 128>(al), Bb[tr], A);
+                            }
                         }
                     }
                 }
-                simd<uint32_t, 128> bm = 0;
-                bm.template select<32, 1>(0) = block_load<uint32_t, 32>((const uint32_t *) (wb + O_M));
-                simd<int8_t, 512> Bm = bm.template bit_cast_view<int8_t>();
-                simd<float, 16> fd  = convert<float>(block_load<sycl::half, 16>((const sycl::half *) (wb + O_D)));
-                simd<float, 16> fdm = convert<float>(block_load<sycl::half, 16>((const sycl::half *) (wb + O_DM)));
-                simd<float, 128> dd = fd.template replicate<8>(), dm = fdm.template replicate<8>();
 #pragma unroll
-                for (int cb = 0; cb < NB; ++cb) {
-                    const size_t      ib = ((size_t) (cb0 + cb) * bpr + blk);
-                    simd<int8_t, 256> Ah = block_load<int8_t, 256>(ymin + ib * 512);
-                    simd<int8_t, 256> Al = block_load<int8_t, 256>(ymin + ib * 512 + 256);
-                    simd<int, 128>    mh = xmx::dpas<8, 8, int>(Bm, Ah);
-                    simd<int, 128>    ml = xmx::dpas<8, 8, int>(Bm, Al);
-                    simd<float, 8>    d8 = block_load<float, 8>(dy + ib * 8);
-                    simd<float, 128>  dyv = d8.template replicate_vs_w_hs<8, 1, 16, 0>(0);
-                    simd<int, 128>    S = aH.template select<128, 1>(cb * 128) * 8 + aL.template select<128, 1>(cb * 128);
-                    simd<int, 128>    Mn = mh * 64 + ml;
-                    oacc.template select<128, 1>(cb * 128) += dyv * (dd * convert<float>(S) - dm * convert<float>(Mn));
+                for (int tr = 0; tr < TR; ++tr) {
+                    const uint8_t *    wb = W + ((size_t) (t0 + tr) * bpr + blk) * TB;
+                    simd<uint32_t, 128> bm = 0;
+                    bm.template select<32, 1>(0) = block_load<uint32_t, 32>((const uint32_t *) (wb + O_M));
+                    simd<int8_t, 512> Bm = bm.template bit_cast_view<int8_t>();
+                    simd<float, 16> fd  = convert<float>(block_load<sycl::half, 16>((const sycl::half *) (wb + O_D)));
+                    simd<float, 16> fdm = convert<float>(block_load<sycl::half, 16>((const sycl::half *) (wb + O_DM)));
+                    simd<float, 128> dd = fd.template replicate<8>(), dm = fdm.template replicate<8>();
+#pragma unroll
+                    for (int cb = 0; cb < NB; ++cb) {
+                        const size_t      ib = ((size_t) (cb0 + cb) * bpr + blk);
+                        simd<int8_t, 256> Ah = block_load<int8_t, 256>(ymin + ib * 512);
+                        simd<int8_t, 256> Al = block_load<int8_t, 256>(ymin + ib * 512 + 256);
+                        simd<int, 128>    mh = xmx::dpas<8, 8, int>(Bm, Ah);
+                        simd<int, 128>    ml = xmx::dpas<8, 8, int>(Bm, Al);
+                        simd<float, 8>    d8 = block_load<float, 8>(dy + ib * 8);
+                        simd<float, 128>  dyv = d8.template replicate_vs_w_hs<8, 1, 16, 0>(0);
+                        const int         o = (tr * NB + cb) * 128;
+                        simd<int, 128>    S = aH.template select<128, 1>(o) * 8 + aL.template select<128, 1>(o);
+                        simd<int, 128>    Mn = mh * 64 + ml;
+                        oacc.template select<128, 1>(o) += dyv * (dd * convert<float>(S) - dm * convert<float>(Mn));
+                    }
                 }
             }
 #pragma unroll
-            for (int cb = 0; cb < NB; ++cb)
+            for (int tr = 0; tr < TR; ++tr)
 #pragma unroll
-                for (int m = 0; m < 8; ++m) {
-                    const int col = (cb0 + cb) * 8 + m;
-                    if (col < N) block_store<float, 16>(out + (size_t) col * M + t * 16, oacc.template select<16, 1>(cb * 128 + m * 16));
-                }
+                for (int cb = 0; cb < NB; ++cb)
+#pragma unroll
+                    for (int m = 0; m < 8; ++m) {
+                        const int col = (cb0 + cb) * 8 + m;
+                        if (col < N) block_store<float, 16>(out + (size_t) col * M + (t0 + tr) * 16, oacc.template select<16, 1>((tr * NB + cb) * 128 + m * 16));
+                    }
         });
 }
 
@@ -189,7 +203,7 @@ static Ref cpu_ref(const std::vector<uint8_t> & wq, const std::vector<float> & x
 
 int main(int argc, char ** argv) {
     if (argc < 6) { fprintf(stderr, "usage: %s <gpu> <K> <M> <N,N,..> <NB> [reps] [check rows]\n", argv[0]); return 1; }
-    const int gpu = atoi(argv[1]), K = atoi(argv[2]), M = atoi(argv[3]), NBv = atoi(argv[5]), reps = argc > 6 ? atoi(argv[6]) : 10, nchk = argc > 7 ? atoi(argv[7]) : 32;
+    const int gpu = atoi(argv[1]), K = atoi(argv[2]), M = atoi(argv[3]), NBv = atoi(argv[5]), TRv = getenv("W4A8_TR") ? atoi(getenv("W4A8_TR")) : 1, reps = argc > 6 ? atoi(argv[6]) : 10, nchk = argc > 7 ? atoi(argv[7]) : 32;
     std::vector<int> Ns; for (char * p = strtok(argv[4], ","); p; p = strtok(nullptr, ",")) Ns.push_back(atoi(p));
     const int bpr = K / 256, maxN = *std::max_element(Ns.begin(), Ns.end());
     sycl::queue q(sycl::device::get_devices(sycl::info::device_type::gpu).at(gpu), sycl::property::queue::in_order());
@@ -206,7 +220,8 @@ int main(int argc, char ** argv) {
     std::vector<float> xf((size_t) maxN * K); for (auto & v : xf) v = nd(rng) * 20.f; for (int n = 0; n < maxN; ++n) for (int k = 0; k < K; k += 997) xf[(size_t) n * K + k] *= 12.f;
 
     auto * dW = sycl::malloc_device<uint8_t>(rp.size(), q); q.memcpy(dW, rp.data(), rp.size()).wait();
-    const int NP = (maxN + 8 * NBv - 1) / (8 * NBv) * (8 * NBv);
+    const int CHreq = getenv("W4A8_COLS_PER_LAUNCH") ? atoi(getenv("W4A8_COLS_PER_LAUNCH")) : 512; const int CH = std::max(8 * NBv, CHreq / (8 * NBv) * (8 * NBv));  // launch width: multiple of the column group
+    const int NP = (maxN + CH - 1) / CH * CH;
     auto * dX = sycl::malloc_device<float>((size_t) NP * K, q); q.memset(dX, 0, (size_t) NP * K * 4); q.memcpy(dX, xf.data(), xf.size() * 4).wait();
     auto * dYq = sycl::malloc_device<int8_t>((size_t) NP / 8 * bpr * 8 * 256, q); auto * dYm = sycl::malloc_device<int8_t>((size_t) NP / 8 * bpr * 512, q);
     auto * dDy = sycl::malloc_device<float>((size_t) NP / 8 * bpr * 8, q); auto * dO = sycl::malloc_device<float>((size_t) NP * M, q);
@@ -215,12 +230,12 @@ int main(int argc, char ** argv) {
     for (int N : Ns) {
         auto run = [&](bool with_quant) {
             if (with_quant) quant_act(q, dX, dYq, dYm, dDy, N, K);
-            static const int CH = getenv("W4A8_COLS_PER_LAUNCH") ? atoi(getenv("W4A8_COLS_PER_LAUNCH")) : 1 << 30;  // columns per launch (keeps the activation slice in L2)
             for (int c0 = 0; c0 < N; c0 += CH) {
                 const int nn = std::min(CH, N - c0), cbo = c0 / 8;
                 const int8_t * yq_ = dYq + (size_t) cbo * bpr * 8 * 256, * ym_ = dYm + (size_t) cbo * bpr * 512; const float * dy_ = dDy + (size_t) cbo * bpr * 8; float * o_ = dO + (size_t) c0 * M;
-#define G(X) if (NBv == X) gemm<X>(q, dW, yq_, ym_, dy_, o_, M, nn, bpr).wait(); else
-                G(2) G(3) G(4) G(5) G(6) G(8) gemm<1>(q, dW, yq_, ym_, dy_, o_, M, nn, bpr).wait();
+#define G(NBX, TRX) if (NBv == NBX && TRv == TRX) gemm<NBX, TRX>(q, dW, yq_, ym_, dy_, o_, M, nn, bpr).wait(); else
+                G(1, 1) G(2, 1) G(4, 1) G(1, 2) G(2, 2) G(3, 2) G(4, 2) G(1, 3) G(2, 3) G(1, 4) G(2, 4)
+                { fprintf(stderr, "unsupported NB/TR\n"); exit(4); }
 #undef G
             }
         };
