@@ -1,0 +1,160 @@
+Subject: experiment (W4A8 requant branch): GGML_SYCL_DUMP_MATMUL (take real weights/activations out of the model) and GGML_SYCL_FAKEQ_* (fake-quantise operands of the prefill GEMM)
+
+diff -ruN a/ggml/src/ggml-sycl/ggml-sycl.cpp b/ggml/src/ggml-sycl/ggml-sycl.cpp
+--- a/ggml/src/ggml-sycl/ggml-sycl.cpp
++++ b/ggml/src/ggml-sycl/ggml-sycl.cpp
+@@ -3238,6 +3238,53 @@
+     return on;
+ }
+ 
++// ---- GGML_SYCL_FAKEQ (experiment, branch experimental-w4a8-requant): quantise-dequantise the operands of the prefill (library GEMM) path so that the quality of a
++// W4A8 integer GEMM can be measured with the engine's own graph without writing the integer kernel into it. Decode / verify (<= 80 columns) never get here.
++//   GGML_SYCL_FAKEQ_W  = none | row_sym | row_asym | g<G>_sym | g<G>_asym   weights: 4 bit, per row or per group of G values (fp16 weights, in place)
++//   GGML_SYCL_FAKEQ_A  = none | token | block                                activations: int8 symmetric, scale per token or per 256 values (fp16, in place)
++//   GGML_SYCL_FAKEQ_PERIOD/LO/HI: only weight-matmuls whose ordinal modulo PERIOD is in [LO, HI) (ordinals repeat every forward pass chunk)   GGML_SYCL_FAKEQ_LOG=1: print the first 400 ordinals
++//   GGML_SYCL_FAKEQ_SHAPES = "KxM,KxM,.."  only weights of these shapes (default: all Q4_K)     GGML_SYCL_FAKEQ_SKIP = "i,j,.."  weight-matmul ordinals (per process) left alone
++struct fakeq_cfg_t { bool on = false; int wg = 0; bool wsym = false; bool wany = false; int amode = 0; std::vector<std::pair<long,long>> shapes; };
++static fakeq_cfg_t & fakeq_cfg() {
++    static fakeq_cfg_t c; static bool init = false;
++    if (init) return c;
++    init = true;
++    const char * w = getenv("GGML_SYCL_FAKEQ_W"); const char * a = getenv("GGML_SYCL_FAKEQ_A"); const char * sh = getenv("GGML_SYCL_FAKEQ_SHAPES");
++    if (w && strcmp(w, "none") != 0) {
++        c.wany = true; std::string t(w);
++        if (t.rfind("row_", 0) == 0) { c.wg = 0; c.wsym = t == "row_sym"; }
++        else if (t[0] == 'g') { c.wg = atoi(t.c_str() + 1); c.wsym = t.find("_sym") != std::string::npos; }
++    }
++    if (a) c.amode = strcmp(a, "token") == 0 ? 1 : strcmp(a, "block") == 0 ? 2 : 0;
++    if (sh) { std::string e(sh); size_t pos = 0; while (pos < e.size()) { size_t cpos = e.find(',', pos); std::string it = e.substr(pos, cpos == std::string::npos ? cpos : cpos - pos); size_t x = it.find('x'); if (x != std::string::npos) c.shapes.push_back({atol(it.c_str()), atol(it.c_str() + x + 1)}); if (cpos == std::string::npos) break; pos = cpos + 1; } }
++    c.on = c.wany || c.amode;
++    return c;
++}
++static void fakeq_weights(sycl::half * w, int64_t rows, int64_t K, int G, bool sym, sycl::queue * q) {
++    if (G <= 0 || G > K) G = (int) K;
++    const int64_t ng = K / G;
++    q->parallel_for(sycl::range<1>((size_t) (rows * ng)), [=](sycl::id<1> id) {
++        sycl::half * p = w + (int64_t) id[0] * G; float lo = 3e38f, hi = -3e38f, am = 0.f;
++        for (int i = 0; i < G; ++i) { const float v = (float) p[i]; lo = sycl::fmin(lo, v); hi = sycl::fmax(hi, v); am = sycl::fmax(am, sycl::fabs(v)); }
++        if (sym) {
++            const float s = am > 0.f ? am / 7.f : 1.f;
++            for (int i = 0; i < G; ++i) { float u = sycl::clamp(sycl::rint((float) p[i] / s), -7.f, 7.f); p[i] = (sycl::half) (u * s); }
++        } else {
++            const float s = hi > lo ? (hi - lo) / 15.f : 1.f; const float z = sycl::clamp(sycl::rint(-lo / s), 0.f, 15.f);
++            for (int i = 0; i < G; ++i) { float u = sycl::clamp(sycl::rint((float) p[i] / s) + z, 0.f, 15.f); p[i] = (sycl::half) ((u - z) * s); }
++        }
++    });
++}
++static void fakeq_acts(sycl::half * x, int64_t ncols, int64_t K, int mode, sycl::queue * q) {
++    const int G = mode == 1 ? (int) K : 256; const int64_t ng = K / G;
++    q->parallel_for(sycl::range<1>((size_t) (ncols * ng)), [=](sycl::id<1> id) {
++        sycl::half * p = x + (int64_t) id[0] * G; float am = 0.f;
++        for (int i = 0; i < G; ++i) am = sycl::fmax(am, sycl::fabs((float) p[i]));
++        const float s = am > 0.f ? am / 127.f : 1.f;
++        for (int i = 0; i < G; ++i) { float u = sycl::clamp(sycl::rint((float) p[i] / s), -127.f, 127.f); p[i] = (sycl::half) (u * s); }
++    });
++}
++
+ inline void ggml_sycl_op_mul_mat_sycl(
+     ggml_backend_sycl_context & ctx,
+     const ggml_tensor *src0, const ggml_tensor *src1, ggml_tensor *dst,
+@@ -3338,6 +3385,7 @@
+                     }
+                     if (cc.buf) {
+                         to_fp16_sycl(src1_ddf_i, cc.buf, ne, stream);
++                        if (src0->type == GGML_TYPE_Q4_K && fakeq_cfg().amode) fakeq_acts(cc.buf, src1_ncols, ne10, fakeq_cfg().amode, stream);
+                         cc.tensor = src1; cc.data = src1_ddf_i; cc.ne = ne; cc.epoch = g_cvt_epoch; cc.queue = stream;
+                         cached_src1 = cc.buf;
+                     }
+@@ -3345,6 +3393,7 @@
+                 if (!cached_src1) {
+                     src1_as_f16.alloc(ne);
+                     to_fp16_sycl(src1_ddf_i, src1_as_f16.get(), ne, stream);
++                    if (src0->type == GGML_TYPE_Q4_K && fakeq_cfg().amode) fakeq_acts(src1_as_f16.get(), src1_ncols, ne10, fakeq_cfg().amode, stream);
+                 }
+             }
+         }
+@@ -3361,6 +3410,19 @@
+             size_t ne = row_diff*ne00;
+             src0_as_f16.alloc(ne);
+             to_fp16_sycl(src0_dd_i, src0_as_f16.get(), ne, stream);
++            {
++                fakeq_cfg_t & fq = fakeq_cfg();
++                if (fq.wany && src0->type == GGML_TYPE_Q4_K) {
++                    static long ordinal = 0; const long my = ordinal++;
++                    static const bool lg = getenv("GGML_SYCL_FAKEQ_LOG") != nullptr; if (lg && my < 400) fprintf(stderr, "fakeq_ordinal %ld K %ld M %ld N %ld\n", my, (long) ne00, (long) row_diff, (long) src1_ncols);
++                    static const long period = getenv("GGML_SYCL_FAKEQ_PERIOD") ? atol(getenv("GGML_SYCL_FAKEQ_PERIOD")) : 0; static const long lo = getenv("GGML_SYCL_FAKEQ_LO") ? atol(getenv("GGML_SYCL_FAKEQ_LO")) : 0, hi = getenv("GGML_SYCL_FAKEQ_HI") ? atol(getenv("GGML_SYCL_FAKEQ_HI")) : 1L << 40;
++                    const bool in_range = period <= 0 || ((my % period) >= lo && (my % period) < hi);
++                    static std::set<long> skip; static bool skip_init = false;
++                    if (!skip_init) { skip_init = true; if (const char * e = getenv("GGML_SYCL_FAKEQ_SKIP")) { std::string t(e); size_t pos = 0; while (pos < t.size()) { size_t cp = t.find(',', pos); skip.insert(atol(t.substr(pos, cp == std::string::npos ? cp : cp - pos).c_str())); if (cp == std::string::npos) break; pos = cp + 1; } } }
++                    bool match = fq.shapes.empty(); for (auto & pr : fq.shapes) if (pr.first == ne00 && pr.second == (long) row_diff) match = true;
++                    if (match && in_range && !skip.count(my)) fakeq_weights(src0_as_f16.get(), row_diff, ne00, fq.wg, fq.wsym, stream);
++                }
++            }
+         }
+         const sycl::half *src0_ptr = src0->type == GGML_TYPE_F16
+                                          ? (const sycl::half *)src0_dd_i
+@@ -5103,7 +5165,13 @@
+            dst->op == GGML_OP_MUL_MAT &&   //limit to some supported cases of Q4_0, to do for more cases.
+            // ne[1] <= 8 so multi-column decode (spec / MTP verify) also bootstraps the reorder;
+            // all reorderable types have a _switch_ncols kernel.
+-           dst->src[1]->ne[1] <= 8 && dst->src[1]->ne[2]==1 && dst->src[1]->ne[3]==1;
++           dst->src[1]->ne[2]==1 && dst->src[1]->ne[3]==1 &&
++           (dst->src[1]->ne[1] <= 8 ||
++            // Xe2: a weight that only ever sees 9..XMX_MAX_COLS columns (e.g. the 16-row DFlash draft block)
++            // would otherwise never be reordered and stay on the dequantize-to-fp16 + oneMKL GEMM path.
++            // Only XMX-capable types: the MMVQ kernels have no wider-batch fallback for the reordered layout.
++            (ggml_sycl_xmx_enabled(ctx.device) && ggml_sycl_xmx_supports_type(dst->src[0]->type) &&
++             dst->src[1]->ne[1] <= g_ggml_sycl_xmx_max_cols));
+ }
+ 
+ static void opt_for_reorder(ggml_backend_sycl_context * ctx, const ggml_tensor * src0, const ggml_tensor * /* src1 */,
+@@ -5211,7 +5279,35 @@
+     return src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32;
+ }
+ 
++static void ggml_sycl_mul_mat_impl(ggml_backend_sycl_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
++
++// GGML_SYCL_DUMP_MATMUL=<K>,<M>,<minN>,<k1>:<k2>:..,<prefix>[,<maxN>]: diagnostic. For the k-th (0-based) mul_mat of a Q4_K weight K x M with at least minN
++// activation columns, write <prefix>.<k>.w (raw weight bytes as stored on the device), .x (f32 activations, the first maxN columns) and .y (the engine's own
++// f32 result for those columns). Used to take real weights and real activations out of the model for the W4A8 experiments.
+ static void ggml_sycl_mul_mat(ggml_backend_sycl_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    ggml_sycl_mul_mat_impl(ctx, src0, src1, dst);
++    static const char * env = getenv("GGML_SYCL_DUMP_MATMUL");
++    if (!env || src0->type != GGML_TYPE_Q4_K || src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 || src0->ne[2] != 1) return;
++    static long K = 0, M = 0, minN = 0, maxN = 512; static std::set<long> want; static std::string prefix; static long seen = 0; static bool parsed = false;
++    if (!parsed) {
++        parsed = true; std::string e(env); std::vector<std::string> f; size_t pos = 0;
++        while (true) { size_t c = e.find(',', pos); f.push_back(e.substr(pos, c == std::string::npos ? c : c - pos)); if (c == std::string::npos) break; pos = c + 1; }
++        if (f.size() >= 5) { K = atol(f[0].c_str()); M = atol(f[1].c_str()); minN = atol(f[2].c_str()); prefix = f[4]; if (f.size() > 5) maxN = atol(f[5].c_str());
++            size_t q = 0; const std::string & l = f[3]; while (q <= l.size()) { size_t c = l.find(':', q); want.insert(atol(l.substr(q, c == std::string::npos ? c : c - q).c_str())); if (c == std::string::npos) break; q = c + 1; } }
++    }
++    if (K == 0 || src0->ne[0] != K || src0->ne[1] != M || src1->ne[1] < minN) return;
++    const long k = seen++;
++    if (!want.count(k)) return;
++    const long n = std::min<long>(maxN, src1->ne[1]);
++    queue_ptr st = ctx.stream(); st->wait();
++    std::vector<char> w(ggml_nbytes(src0)); st->memcpy(w.data(), src0->data, w.size());
++    std::vector<float> x(K * n), y(M * n); st->memcpy(x.data(), src1->data, x.size() * 4); st->memcpy(y.data(), dst->data, y.size() * 4); st->wait();
++    auto wr = [&](const char * ext, const void * d, size_t b) { FILE * f = fopen((prefix + "." + std::to_string(k) + ext).c_str(), "wb"); if (f) { fwrite(d, 1, b, f); fclose(f); } };
++    wr(".w", w.data(), w.size()); wr(".x", x.data(), x.size() * 4); wr(".y", y.data(), y.size() * 4);
++    fprintf(stderr, "dump_matmul: k=%ld K=%ld M=%ld N=%ld (of %ld) extra=%p\n", k, K, M, n, (long) src1->ne[1], (void *) src0->extra);
++}
++
++static void ggml_sycl_mul_mat_impl(ggml_backend_sycl_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+     {
+         // GGML_SYCL_SHAPE_LOG=1: print each distinct (weight type, K, M, N) once (measurement aid)
+         static const bool shape_log = getenv("GGML_SYCL_SHAPE_LOG") != nullptr;
+@@ -5268,6 +5364,13 @@
+     use_dequantize_mul_mat_vec = use_dequantize_mul_mat_vec && ggml_sycl_src1_f16_ok(dst);
+ #endif
+ 
++    // Wide batches (9..XMX_MAX_COLS columns) reach the XMX kernel only once the weight is reordered, and
++    // nothing else bootstraps that for a weight that never sees a narrow call.
++    if (!split && src1->ne[1] > MMVQ_MAX_BATCH_SIZE && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++        ggml_sycl_xmx_supports_type(src0->type)) {
++        opt_for_reorder(&ctx, src0, src1, dst, mul_mat_algo::MMVQ);
++    }
++
+     bool use_mul_mat_vec_q = can_use_mul_mat_vec_q(ctx.device, src0, src1, dst);
+ 
+     bool use_mul_mat_q = can_use_mul_mat_q(src0, src1, dst);

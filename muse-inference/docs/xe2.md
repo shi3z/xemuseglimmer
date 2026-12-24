@@ -681,3 +681,46 @@ Settings: 4 column blocks (32 columns) per thread, 256-GRF mode, launches of 512
 
 **Conclusion of Phase 2 (measured).** Integer DPAS with the unchanged Q4_K weights is feasible and exact, and it is the fastest path for narrow N (N=128: 2.25x over the library, 1.5x over the fused FP16 kernel; both current paths are weak at N = 81-256), but for the prefill chunk sizes that dominate (N >= 512) it is 20-40 % *slower* than the library GEMM, and its ceiling is close to the library. Phase 4 (applying it to the model) is **not recommended**: the only winning range (N 81-256) is the tail chunk of a prompt, a few percent of prefill time. Remaining ideas, none tried: FP16 DPAS with exact integer operands (`sc*q` fits fp16; same DPAS count as the library), 4-bit DPAS operands (precision and rate on Xe2 not verified), or fusing dequantisation into the oneMKL call (not possible with the library).
 Graph: `img/xe2_w4a8/w4a8_vs_fp16_paths.{png,svg}`. Reproduce: `icpx -fsycl -O2 -std=c++17 bench/w4a8_dpas_bench.cpp -I<llama.cpp>/ggml/include -L<ggml-base dir> -lggml-base`, then `W4A8_COLS_PER_LAUNCH=512 w4a8_dpas_bench 1 6656 19968 128,512,1024,2048 4 15 64` (`-DABL_NO_UNPACK` for the ablation); baselines `wide_gemm_bench <backend dir> SYCL1 q4_K 6656 19968 0 128,512,1024,2048` (with `GGML_SYCL_XMX_MAX_COLS=4096` for the fused kernel). Raw data: `data/xe2_w4a8/`.
+
+# Experiment: W4A8 with re-quantised weights (branch `experimental-w4a8-requant`, stable tag `stable-main-c3e3597`)
+
+Goal: use the integer DPAS rate (175 TOPS int8 vs 91 TFLOPS fp16 measured on the library) by choosing a weight format that needs no per-32 scale work. **Result: the GEMM can be made 1.2-1.8x faster than the FP16 library path, but every re-quantised format fails the quality limit (mean KL 0.001) by 20-90x, so nothing was integrated into the engine, and `main` is unchanged.**
+
+**Source weights.** Only the model's Q4_K export is available here (no BF16/FP16 checkpoint of Muse Glimmer 1.5 on this machine), so all weights below are the Q4_K weights dequantised and re-quantised: the error includes the double-quantisation step and is measured against the *current* model (reference = 0). A direct quantisation of the original weights is not possible here and is untested; it would change the model rather than approximate it (its own error against the original is unknown), so it cannot be judged with a KL-against-current criterion anyway.
+**Real data.** `GGML_SYCL_DUMP_MATMUL` (patch ggml/0011) takes a layer's real Q4_K weight bytes, f32 activations and the engine's own output out of a running prefill; the dequantised weights reproduce the engine's output to 8.8e-5 (relative, fp16 rounding), so the layout and the dequantisation are right. Micro-benchmarks use the layer-0 FFN up matrix (6656 x 19968) and its 402 real activation columns (activation abs max 60 at std 1.4: strong outliers).
+
+## Kernel: `bench/w4a8_requant_bench.cpp` (+ `w4a8_requant.py` for quantisation, repacking and metrics)
+Weights u (0..15 unsigned nibbles, DPAS B order) with scale s and zero point z per row or per group of 32 x FG values: `out = sum_g s_g * dy * (sum u*y - z_g * sum y)`. One s8 DPAS per 32 K, int32 accumulation, correction only per group (or once per row). The first version (1 weight tile per thread, 4 column blocks) reached 49 TFLOPS at N=512 and was bound by L2 traffic of the activation blocks, not by ALU: 17 GB of A loads in 9.6 ms. Letting a thread own 4 weight tiles (rows) quarters the activation traffic: **TR=4 weight tiles x NB=2 column blocks: 120 TFLOPS in the GEMM, 6.3 ms total at N=2048 (87 TFLOPS end to end)**. TR=4/NB=3 was faster (5.7 ms) but fails to link in the JIT (register pressure, "Internal linker error"), so not used. Accuracy of the kernel itself: matches the numpy integer reference to 1e-7.
+
+## Phase 2 (measured, real layer-0 FFN up, 6656 x 19968, total time incl. activation quantisation, warm, median of 7)
+| N | FP16 library (current) | exact W4A8 on Q4_K (previous experiment) | per-row, per-token act | per-row, block act | group 256 | group 128 | group 64 | group 32 |
+|---|---|---|---|---|---|---|---|---|
+| 128 | 1.71 ms | 0.76 | 0.51 | 0.56 | 0.64 | 0.91 | 0.96 | 1.23 |
+| 512 | 2.44 | 3.06 | **1.48** | 1.76 | 2.07 | 3.17 | 3.28 | 4.45 |
+| 1024 | 4.03 | 6.32 | **3.12** | 3.66 | 4.27 | 6.49 | 6.71 | 9.03 |
+| 2048 | 7.54 | 12.81 | **6.31** | 7.41 | 8.57 | 12.98 | 13.47 | 18.22 |
+Speed-up over the library at N=2048: per-row + per-token activations x1.19, per-row + block activations x1.02, group 256 x0.88, group <= 128 x0.4-0.6. Group-wise scales need a float flush every group, which is what costs the time. Only the per-row family is competitive, and it is the least accurate.
+
+## Phase 3/5: quality, measured in the real engine with fake quantisation (`GGML_SYCL_FAKEQ_*`, patch ggml/0011)
+The operands of every prefill library GEMM (>80 columns, all Q4_K weights, 52 layers, all matrix classes) are quantised and dequantised in place, so the engine's own graph, KV cache and decode path are used; decode itself keeps the exact Q4_K path (this is "W4A8 for prefill only"). Test set: 20 prompts of ~1.6-2.2k tokens (6 code files, 4 JSON, 4 arithmetic word problems, 6 prose), greedy, 16 steps each; the logit row after the prefill (row 0) and the decode rows are compared with the unquantised run while the greedy contexts are identical (so a divergence is not mixed into the error). 182-284 rows per variant (`packaging/xpu/qe_compare.py`, `w4a8/qe_all.sh`).
+
+| variant | mean KL (all rows) | KL of the prefill row | top-1 agreement | meets KL<=0.001 / top-1>=99 % |
+|---|---|---|---|---|
+| activations only, int8 per 256 values (weights exact) | 1.9e-3 | 5.7e-3 | 98.9 % | no (close) |
+| activations only, int8 per token | 2.2e-2 | 7.3e-2 | 93.7 % | no |
+| weights per row symmetric | 9.1e-2 | 0.49 | 92.3 % | no |
+| weights per row asymmetric | 5.4e-2 | 0.27 | 90.5 % | no |
+| per row asymmetric + per-token activations (fastest, x1.19) | 6.6e-2 | 0.34 | 90.3 % | no |
+| weights group 256 asym | 3.1e-2 | 0.13 | 96.6 % | no |
+| group 128 asym | 2.3e-2 | 8.9e-2 | 96.8 % | no |
+| group 64 asym | 1.9e-2 | 8.4e-2 | 96.6 % | no |
+| group 32 asym (+ block activations: 1.6e-2) | 1.8e-2 | 7.5e-2 | 93.9 % | no |
+Even the finest re-quantisation (group 32, which has the same group size as Q4_K) costs KL 1.8e-2: Q4_K's 6-bit per-32 scale and min put each group on its own grid, and a new asymmetric 4-bit grid fitted to the already quantised values does not reproduce it (the double-quantisation error). Matrix-class sensitivity (only one class re-quantised, group 64 / per row): K/V projections 8.4e-3 / 2.1e-2, Q-like 2.5e-3 / 5.9e-3, O 5.9e-3 / 1.7e-2, FFN up+gate 5.7e-3 / 1.9e-2, FFN down 5.8e-3 / 1.6e-2: **no single matrix class stays below 1e-3 even with group 64**, so a mixed-precision split cannot reach the limit with these formats; the most tolerant (Q-like) class is only ~6 % of the FFN-dominated FLOPs.
+Not measured: perplexity, code/math/JSON task accuracy, official-sampling quality (temperature 1.0, top-p 0.95, top-k 64), DFlash acceptance, end-to-end 2k-60k prefill, VRAM. They were skipped on purpose: the KL gate is failed by an order of magnitude, and an integer kernel is not wired into the engine, so a prefill number would be a guess. Layer-wise (per layer index) sensitivity was also not run; only matrix classes.
+
+## Conclusion and what is left
+1. A W4A8 integer-DPAS GEMM with per-row scales is real: 1.19x (per-token activations) over the library at N=2048 and 1.8x at N=512, and it fits in VRAM (4 bit weights stay 4 bit).
+2. The quality cost of re-quantising the Q4_K weights is 20-90x over the limit for every format tried; activation int8 per 256 alone is already at 1.9e-3. Without a higher-precision source checkpoint this cannot be repaired by smarter rounding here (GPTQ/AWQ need the original weights and calibration; SmoothQuant would move the activation outliers into the weights, which are already 4 bit).
+3. The decision is therefore not to adopt it: the best-quality variant that is faster (none) does not exist; the fastest (x1.19 on GEMM, roughly x1.1 on prefill) would fail quality by two orders of magnitude.
+4. What would change this: an original-precision checkpoint to quantise from (per-row / group with GPTQ-style calibration), or finer activation groups (per 32) with exact Q4_K, which still needs the slower per-group flush.
+Graphs: `img/xe2_w4a8_requant/` (`w4a8_requant_e2e_gemm`, `..._granularity_vs_accuracy`, `..._pareto`, `..._sensitivity`; PNG+SVG). The requested "Prefill throughput vs. context length" and "VRAM usage" graphs were not made (no end-to-end integration). Raw data: `data/xe2_w4a8_requant/`. Reproduce: `packaging/xpu/w4a8/` (`rq_run.py` micro-benchmark and accuracy, `qe.sh`/`qe_all.sh`/`qe_cls.sh` quality sweeps; need patches ggml/0011 and executorch/0011 and the dump files from `GGML_SYCL_DUMP_MATMUL=6656,19968,300,0:1:2,<prefix>,512`).

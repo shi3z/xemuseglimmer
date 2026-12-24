@@ -1,0 +1,46 @@
+Subject: LOGIT_DUMP records carry the MUSE_PROMPT_LIST request index (bits 8.. of the kind)
+
+diff -ruN a/backends/native/llm/batching/native_executor.cpp b/backends/native/llm/batching/native_executor.cpp
+--- a/backends/native/llm/batching/native_executor.cpp
++++ b/backends/native/llm/batching/native_executor.cpp
+@@ -36,6 +36,11 @@
+ #include <executorch/runtime/backend/options.h>
+ #include <executorch/runtime/platform/log.h>
+ 
++extern "C" {
++// Request counter for LOGIT_DUMP: the batching runner (MUSE_PROMPT_LIST) increments it before each listed request; it is stored in bits 8.. of the record kind.
++int ptn_dump_request = 0;
++}
++
+ namespace {
+ // Diagnostics (env LOGIT_DUMP=<file>, SPEC_TIMING=1); inert when unset.
+ struct DiagState {
+@@ -80,7 +85,7 @@
+   if (!f) {
+     return;
+   }
+-  const int32_t hdr[3] = {kind, static_cast<int32_t>(pos.size()), vocab};
++  const int32_t hdr[3] = {kind | (ptn_dump_request << 8), static_cast<int32_t>(pos.size()), vocab};
+   std::fwrite(hdr, sizeof(hdr), 1, f);
+   for (size_t i = 0; i < pos.size(); ++i) {
+     std::fwrite(&pos[i], sizeof(int64_t), 1, f);
+diff -ruN a/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp b/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp
+--- a/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp
++++ b/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp
+@@ -110,6 +110,8 @@
+ }
+ } // namespace
+ 
++extern "C" int ptn_dump_request;
++
+ int main(int argc, char** argv) {
+   gflags::ParseCommandLineFlags(&argc, &argv, true);
+   // Diagnostic: PROMPT_FILE=<path> reads the prompt from a file (argv is capped at 128 KiB per argument).
+@@ -203,6 +205,7 @@
+         std::ifstream in(file, std::ios::binary);
+         FLAGS_prompt.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+         const std::string sid = "s" + std::to_string(++idx);
++        ptn_dump_request = idx;  // LOGIT_DUMP records of this request carry idx in bits 8.. of the kind
+         auto req = make_prompt_request(batching_runtime->backend.preparation->image_limits.max_encoded_bytes);
+         if (auto error = batching_runtime->runtime->open_session_async(sid).get())
+           throw std::runtime_error(error->message);
