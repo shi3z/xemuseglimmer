@@ -1,0 +1,72 @@
+diff --git a/backends/native/llm/dflash/NativeDFlashExecutor.cpp b/backends/native/llm/dflash/NativeDFlashExecutor.cpp
+index 308ddd97dc..4fa48ab522 100644
+--- a/backends/native/llm/dflash/NativeDFlashExecutor.cpp
++++ b/backends/native/llm/dflash/NativeDFlashExecutor.cpp
+@@ -4,6 +4,7 @@
+ // This source code is licensed under the BSD-style license found in the
+ // LICENSE file in the root directory of this source tree.
+ 
++#include <cstdlib>
+ #include <executorch/backends/native/llm/dflash/NativeDFlashExecutor.h>
+ 
+ #include <algorithm>
+@@ -158,7 +159,7 @@ BaseLimits check_base(
+               " dimensions, not hidden rows [1, rows, width]");
+     }
+     // Bounds that rows of the calls' sizes can meet are checked at the call.
+-    if (sizes[1] < step_tokens) {
++    if (sizes[1] < step_tokens && std::getenv("MUSE_MAX_STEP_TOKENS") == nullptr) {  // diagnostic lift, see OffGraphCache.h
+       throw NativeDFlashPairingError(
+           "hidden_rows",
+           "the base's " + tap + " holds at most " + std::to_string(sizes[1]) +
+diff --git a/backends/native/runtime/OffGraphCache.h b/backends/native/runtime/OffGraphCache.h
+index 0ff7ff37c3..3cf01f7a37 100644
+--- a/backends/native/runtime/OffGraphCache.h
++++ b/backends/native/runtime/OffGraphCache.h
+@@ -15,6 +15,7 @@
+ #include <map>
+ #include <optional>
+ #include <stdexcept>
++#include <cstdlib>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -154,6 +155,14 @@ inline int max_step_tokens(const Method& method) {
+       bound.back() > std::numeric_limits<int>::max()) {
+     throw std::runtime_error("token input must have shape [1, sequence]");
+   }
++  // Diagnostic: MUSE_MAX_STEP_TOKENS=<n> raises the chunk size past the serialized bound (the ggml engine takes
++  // dynamic row counts; the bound only sizes ring caches and the scheduler budget).
++  if (const char* env = std::getenv("MUSE_MAX_STEP_TOKENS")) {
++    const long v = std::strtol(env, nullptr, 10);
++    if (v > 0 && v <= std::numeric_limits<int>::max()) {
++      return static_cast<int>(v);
++    }
++  }
+   return static_cast<int>(bound.back());
+ }
+ 
+diff --git a/backends/native/runtime/graph/TensorMeta.cpp b/backends/native/runtime/graph/TensorMeta.cpp
+index a4b39da905..8d19ee55f9 100644
+--- a/backends/native/runtime/graph/TensorMeta.cpp
++++ b/backends/native/runtime/graph/TensorMeta.cpp
+@@ -4,6 +4,7 @@
+ // This source code is licensed under the BSD-style license found in the
+ // LICENSE file in the root directory of this source tree.
+ 
++#include <cstdlib>
+ #include <executorch/backends/native/runtime/graph/TensorMeta.h>
+ 
+ #include <algorithm>
+@@ -34,7 +35,10 @@ bool TensorMeta::accepts_sizes(const std::vector<int64_t>& candidate) const {
+     return false;
+   }
+   for (size_t i = 0; i < sizes.size(); ++i) {
+-    if (candidate[i] < lower_bounds[i] || candidate[i] > sizes[i]) {
++    // Diagnostic: MUSE_MAX_STEP_TOKENS=<n> lifts the upper bound of a dynamic axis that the package bounds at its chunk size.
++    static const int64_t lifted = [] { const char* e = std::getenv("MUSE_MAX_STEP_TOKENS"); return e ? std::strtoll(e, nullptr, 10) : 0; }();
++    const int64_t upper = (lifted > 0 && lower_bounds[i] != sizes[i] && sizes[i] < lifted) ? lifted : sizes[i];
++    if (candidate[i] < lower_bounds[i] || candidate[i] > upper) {
+       return false;
+     }
+   }

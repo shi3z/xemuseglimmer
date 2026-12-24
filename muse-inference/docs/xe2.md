@@ -440,3 +440,39 @@ Code prompt, 200 tokens, t=1.0 / top_p=0.95 / top_k=64, 3 runs each.
 - DFlash n=15: 72.3 / 41.7 / 62.8 tok/s. Acceptance 14-24 % of proposed tokens; the spread is the random trajectory, not the kernels.
   Sampling is far below the greedy 99 tok/s on this prompt (the draft is not conditioned for sampled outputs), so for sampled workloads the gain is 1.7-2.9x, not 4x.
 - Runs finished without error; no output-quality or KL check was done under sampling (that needs a distribution-level test, not run here).
+
+# Round 5, Phase 1: lifting the 511-row chunk cap
+
+**Cause.** The cap is the upper bound of the `[1, T]` token input of `forward` serialised in `model.ptn` (T <= 511). The runtime reads it as
+`max_step_tokens` and uses it for (a) the scheduler's prefill budget (511 minus 4 decode rows = 507-row chunks), (b) the ring-cache `max_write`,
+(c) the tap/embedding buffer capacity, and checks it in `TensorMeta::accepts_sizes` and in the DFlash pairing (`hidden_rows`). The ggml engine builds
+graphs for the actual row count, so the bound is only a declared limit; nothing in the kernels depends on it.
+**Re-export was not needed and not possible here** (15.7 GB per model copy, 8 GB free on /data). Instead `MUSE_MAX_STEP_TOKENS=<n>` (patch 0006)
+overrides the bound at run time; weights, quantisation and the draft model file are untouched.
+
+**Correctness.** Prefill last-row logits of 4 different ~1.7-2k-token prompts, chunk 1024/2048 vs 511: top-1 identical in 8/8, max |dlogit| <= 0.07,
+KL <= 1.5e-5 (verify's own noise is 4e-4); top-5 *set* differs in 1 of 8 (a rank-5 near-tie, KL 3e-8). Greedy text with chunk 2048/4096 is byte-identical to 511;
+with 1024 it diverges after ~40 tokens at a near-tie. KV/position consistency is covered by these logits (every chunk boundary feeds the next token's context);
+sliding-window ring layers use `window + max_write - 1` slots and grow with the chunk (VRAM +20 MiB at 1024, see below).
+No per-layer KV comparison was done.
+
+**Prefill throughput (tok/s, warm, same process, median of 2; DFlash off / on):**
+| prompt tokens | 511 | 1024 | 2048 | 4096 |
+|---|---|---|---|---|
+| 1,942 | 608 / 581 | 712 / 675 | **733 / 691** | 732 / 690 |
+| 6,941 | 560 / 543 | 629 / 606 | **648 / 621** | 645 / 614 |
+| 14,478 | 485 / 472 | 534 / 518 | **549 / 528** | 539 / 516 |
+| 29,719 | 383 / 373 | 409 / 398 | **418 / 405** | 409 / out of memory |
+
+Gain of 2048 over 511: +20 % / +16 % / +13 % / +9 % (DFlash off). It saturates at 2048: the library GEMM is already at its plateau and the per-chunk dequantisation
+is amortised, while 4096 only adds VRAM (peak VRAM, DFlash on, 14.5k tokens: 20.2 / 20.3 / 20.8 / 21.9 GiB) and fails at 30k tokens with DFlash. The gain shrinks with context
+because attention (not touched by chunking) grows. TTFT = tokens / throughput, e.g. 1,942 tokens 3.19 s -> 2.65 s.
+
+**Decode / DFlash after a ~2k-token prefill** (4 prompts, 120 tokens, greedy, chunk 511 / 1024 / 2048): decode tok/s 98.3 / 96.9 / 97.0, 65.2 / 64.8 / 64.6, 60.2 / 57.7 / 57.5, 21.2 / 21.2 / 21.1;
+accepted/proposed identical (109/240, 96/360, 94-95/390-405, 4/90). The small differences at the third prompt come from a different draft trajectory, not chunking.
+
+**Decision.** Recommended: `MUSE_MAX_STEP_TOKENS=2048` (opt-in; the default stays at the package's 511 because a model re-export is the proper fix and the
+override bypasses the package's declared bound). Not measured: GEMM/dequant counts per chunk size via unitrace (the earlier trace shows one dequant pass per call, so the count drops 4x from 511 to 2048).
+Remaining: dequant 23 % of a 507-row chunk becomes ~6 % at 2048; the rest of the gap to 1000 tok/s is attention and elementwise kernels (see 4.2), so Phase 2 targets those, not the GEMM.
+Raw data: `docs/data/xe2_round4/cs_*.jsonl`, `chunk_decode_acceptance.txt`; graphs `prefill_vs_chunk_size`, `before_vs_after_chunk`, `peak_vram_vs_chunk_size`; script `chunk_plots.py`.
+Reproduce: `prefill_bench.py ... --env MUSE_MAX_STEP_TOKENS=2048` (patches 0004-0006).
