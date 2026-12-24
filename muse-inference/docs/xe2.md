@@ -433,3 +433,10 @@ Findings:
 - Not done in this round: chunk-size sweep (the chunk is fixed by the exported graph, the sweep was approximated by the N sweep above), integer-DPAS feasibility analysis (the existing fused kernel already uses int8 DPAS with Q8_1 activations; the open question is its ALU bound, not a missing instruction), prefix cache, Q6_K on the real model, GRF/spill counters (not obtainable from unitrace here; inferred from the Small-GRF cliff), accuracy re-test with sampling.
 
 Reproduce: `bench/wide_gemm_sweep.py`, `prefill_bench.py` (needs patches 0004/0005), `prefill_plots.py`.
+
+## 4.6 Sampling check at the new defaults (nc_wide=17, n_draft=15, MUSE_WARMUP=1)
+Code prompt, 200 tokens, t=1.0 / top_p=0.95 / top_k=64, 3 runs each.
+- plain decode: 24.82 / 24.77 / 24.77 tok/s (unchanged from greedy and from before nc_wide).
+- DFlash n=15: 72.3 / 41.7 / 62.8 tok/s. Acceptance 14-24 % of proposed tokens; the spread is the random trajectory, not the kernels.
+  Sampling is far below the greedy 99 tok/s on this prompt (the draft is not conditioned for sampled outputs), so for sampled workloads the gain is 1.7-2.9x, not 4x.
+- Runs finished without error; no output-quality or KL check was done under sampling (that needs a distribution-level test, not run here).
