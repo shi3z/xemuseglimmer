@@ -104,3 +104,17 @@ def mp_figs():
         ax.axvline(0.001, color="g", ls="--", lw=1); ax.text(0.00102, 1.02, "KL 0.001", color="g", fontsize=8)
         ax.set_xlabel("mean KL vs stock path"); ax.set_ylabel("prefill speed-up (chunk 256, same prompts)"); ax.set_title("Mixed-precision W4A8: performance-accuracy frontier"); ax.legend(fontsize=6); save(fig, "mixed_precision_frontier")
 mp_figs()
+
+def gemm_map():
+    D5 = D.replace("xe2_bline", "xe2_gemm_dispatch"); f = f"{D5}/sweep.jsonl"
+    if not os.path.exists(f): return
+    R = collections.defaultdict(dict)
+    for l in open(f):
+        r = json.loads(l); R[int(r["chunk"])][r["name"]] = r["prefill_ms_total"]
+    Ns = sorted(R); rows = ["gate+up", "down", "attn"]; M = np.array([[R[n]["none"] / R[n][k] for n in Ns] for k in rows])
+    fig, ax = plt.subplots(figsize=(11, 3.2)); im = ax.imshow(M, aspect="auto", cmap="RdYlGn", vmin=0.8, vmax=1.5)
+    ax.set_xticks(range(len(Ns))); ax.set_xticklabels(Ns, fontsize=8); ax.set_yticks(range(3)); ax.set_yticklabels(["gate+up", "down", "q,k,v,o,attn-gate"])
+    for i in range(3):
+        for j in range(len(Ns)): ax.text(j, i, f"{M[i, j]:.2f}", ha="center", va="center", fontsize=7)
+    ax.set_xlabel("GEMM columns N (= prefill chunk / verify rows)"); ax.set_title("GEMM dispatch map: E2E prefill speed-up of the W4A8 route over the stock route (>1 = W4A8 wins)"); fig.colorbar(im, ax=ax); save(fig, "gemm_dispatch_map")
+gemm_map()
