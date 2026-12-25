@@ -8,6 +8,7 @@ W=$1; out=$2; cd $W; R=b7/examples/models/muse-glimmer-batching/muse_glimmer_bat
 for pf in $3; do tag=$(basename $pf .txt); ms=${MS:-4096}; case $tag in A8k) ms=9984;; A16k) ms=18432;; A30k) ms=30208;; esac
  for nd in $4; do for mode in $5; do for rep in $(seq 1 ${6:-2}); do
   if [ $mode = delta ]; then E="DFLASH_SAMPLE_DRAFT=0"; else E="DFLASH_SAMPLE_DRAFT=1 DFLASH_Q_TEMP=${mode#rs@}"; fi
+  [ -n "$QDIR" ] && E="$E DFLASH_QDUMP=$QDIR/$tag.q"
   o=$(env $E DFLASH_SEED=$((rep*7919)) SPEC_TIMING=1 MUSE_WARMUP=1 MUSE_MAX_STEP_TOKENS=2048 PROMPT_FILE=$pf timeout 900 $R -backend native -backend_dir $BD -pte model/native-int4/model.ptn -tokenizer $T -native_device sycl:1 -max_session_tokens $ms -max_new_tokens ${NEW:-300} -temperature 1.0 -top_p 0.95 -top_k 64 -dflash -dflash_draft model/native-int4/dflash2.ptn -dflash_n_draft $nd -dflash_stats -prompt x 2>&1 >/dev/null | grep -E "^\[stats\]|speculative stats: session 1|native verify|spec phase")
   tps=$(echo "$o" | grep -oE "decode_tok_s=[0-9.]+" | cut -d= -f2); tok=$(echo "$o" | grep -oE "completion_tokens=[0-9]+" | cut -d= -f2)
   pa=$(echo "$o" | grep "session 1" | sed -E 's/.*proposed ([0-9]+) accepted ([0-9]+) verifies ([0-9]+);.*/\1 \2 \3/')

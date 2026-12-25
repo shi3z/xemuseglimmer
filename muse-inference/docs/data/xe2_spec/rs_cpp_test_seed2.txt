@@ -1,0 +1,12 @@
+filtered_probs vs naive reference: 0/2000 mismatches
+official T=1 top_p=.95 top_k=64, q support 6                   plain: chi2 1045/1097 p=0.866 TV=0.0201 | spec: chi2 1046/1097 p=0.862 TV=0.0201 | accept/prop 0.153 first-reject 0.658 all-accept 0.100  PASS
+q support disjoint-ish from p (top_k=3, q over 5 random ids)   plain: chi2 44/26 p=0.017 TV=0.0046 | spec: chi2 35/26 p=0.120 TV=0.0041 | accept/prop 0.199 first-reject 0.535 all-accept 0.126  PASS
+extremely small q mass (1e-7 floor on 12 ids)                  plain: chi2 29/36 p=0.783 TV=0.0040 | spec: chi2 43/36 p=0.192 TV=0.0045 | accept/prop 0.168 first-reject 0.609 all-accept 0.109  PASS
+top_p=0.5 boundary                                             plain: chi2 14/17 p=0.679 TV=0.0028 | spec: chi2 18/17 p=0.399 TV=0.0031 | accept/prop 0.174 first-reject 0.640 all-accept 0.114  PASS
+top_k=3 boundary + duplicate candidate ids                     plain: chi2 28/26 p=0.359 TV=0.0035 | spec: chi2 21/26 p=0.758 TV=0.0035 | accept/prop 0.187 first-reject 0.560 all-accept 0.119  PASS
+q == p (all accepted, bonus every cycle), n=3 fixed            (skipped here; covered by exact q==p scenario below)
+EOS (token 0) truncation, varying draft length                 plain: chi2 706/730 p=0.728 TV=0.0155 | spec: chi2 731/730 p=0.484 TV=0.0157 | accept/prop 0.158 first-reject 0.643 all-accept 0.103  PASS
+draft length 1 only                                            plain: chi2 1077/1097 p=0.658 TV=0.0200 | spec: chi2 1063/1097 p=0.764 TV=0.0200 | accept/prop 0.342 first-reject 0.658 all-accept 0.342  PASS
+NEGATIVE CONTROL: q misreported by 7% (must be rejected)       plain: chi2 1028/1097 p=0.932 TV=0.0203 | spec: chi2 3314/1097 p=0.000 TV=0.0385 | accept/prop 0.155 first-reject 0.653 all-accept 0.102  PASS
+q == p (all accepted, bonus every cycle), n=3                  spec: chi2 1116/1043 p=0.059 TV=0.0430 | accept/prop 1.0000 (float rounding of q only)  PASS
+RESULT: ALL PASS

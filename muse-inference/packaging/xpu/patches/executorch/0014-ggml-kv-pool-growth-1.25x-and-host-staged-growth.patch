@@ -1,0 +1,114 @@
+diff --git a/backends/native/runtime/engine/ggml/GgmlCache.cpp b/backends/native/runtime/engine/ggml/GgmlCache.cpp
+index 58840a6dfd..3546e03d58 100644
+--- a/backends/native/runtime/engine/ggml/GgmlCache.cpp
++++ b/backends/native/runtime/engine/ggml/GgmlCache.cpp
+@@ -8,6 +8,8 @@
+ // @lint-ignore-every CLANGTIDY facebook-hte-Deprecated
+ // @lint-ignore-every CLANGTIDY clang-diagnostic-deprecated-declarations
+ 
++#include <cstdio>
++#include <cstdlib>
+ #include <executorch/backends/native/runtime/engine/ggml/GgmlCache.h>
+ 
+ #include <algorithm>
+@@ -418,11 +420,15 @@ std::shared_ptr<GgmlKvPool::Storage> GgmlKvPool::fit_growth(
+     ggml_backend_buffer_type_t buffer_type,
+     int rows,
+     std::shared_ptr<Storage> next,
+-    const GgmlKvGrowthLimit& limit) const {
+-  const std::optional<size_t> free = gpu_free_bytes(backend);
+-  if (!free) {
++    const GgmlKvGrowthLimit& limit,
++    size_t reclaim) const {
++  const std::optional<size_t> free_now = gpu_free_bytes(backend);
++  if (!free_now) {
+     return next;
+   }
++  // `reclaim`: bytes the caller frees (the old storage, staged through host memory) before it allocates the new one.
++  const size_t free_bytes = *free_now + reclaim;
++  const std::optional<size_t> free = free_bytes;
+   const size_t room =
+       *free > limit.headroom_bytes ? *free - limit.headroom_bytes : 0;
+   const auto bytes = [&](int n) {
+@@ -473,13 +479,43 @@ void GgmlKvPool::reserve(
+     return;
+   }
+   int64_t target = storage_ ? storage_->rows : initial_rows_;
++  // KV_GROWTH=pow2 keeps the old doubling. Default: double up to 8192 rows, then grow 1.25x (rounded up to 1024 rows), so a context just
++  // above a power of two no longer reserves twice its rows (32864 tokens used to take 65536 rows).
++  static const bool pow2 = [] { const char* e = std::getenv("KV_GROWTH"); return e != nullptr && std::string(e) == "pow2"; }();
+   while (target < rows) {
+-    target *= 2;
++    target = (pow2 || target < 8192) ? target * 2 : ((target * 5 / 4 + 1023) / 1024) * 1024;
+   }
+   std::shared_ptr<Storage> next =
+       describe(static_cast<int>(std::min<int64_t>(target, capacity_)));
++  const bool kv_trace = std::getenv("KV_TRACE") != nullptr;
++  if (kv_trace) {
++    const auto fr = gpu_free_bytes(backend);
++    std::fprintf(stderr, "[kv_trace] reserve rows=%d (want %d) old_rows=%d next_bytes=%.1f MiB free=%.1f MiB headroom=%.1f MiB\n", next->rows, rows,
++        storage_ ? storage_->rows : 0, allocation_bytes(next->context.get(), buffer_type) / 1048576.0, fr ? *fr / 1048576.0 : -1.0, limit.headroom_bytes / 1048576.0);
++  }
++  // Growing keeps the old storage alive during a device copy, so old + new coexist. When that does not fit, stage the old rows through
++  // host memory, free the old storage, then allocate the new one: the device peak is max(old, new) instead of old + new.
++  std::vector<std::vector<uint8_t>> staged_rows;
++  bool staged = false;
+   if (storage_) {
+-    next = fit_growth(backend, buffer_type, rows, std::move(next), limit);
++    std::shared_ptr<Storage> next_copy = next;
++    try {
++      next = fit_growth(backend, buffer_type, rows, std::move(next), limit);
++    } catch (const ResourceExhausted& e) {
++      if (kv_trace) std::fprintf(stderr, "[kv_trace] direct growth does not fit (%s); staging through host memory\n", e.what());
++      const size_t old_bytes = allocation_bytes(storage_->context.get(), buffer_type);
++      next = fit_growth(backend, buffer_type, rows, std::move(next_copy), limit, old_bytes);
++      staged = true;
++    }
++  }
++  if (staged) {
++    for (const auto& layer : storage_->layers) {
++      for (ggml_tensor* t : {layer.k, layer.v}) {
++        staged_rows.emplace_back(ggml_nbytes(t));
++        ggml_backend_tensor_get(t, staged_rows.back().data(), 0, staged_rows.back().size());
++      }
++    }
++    const_cast<Storage&>(*storage_).buffer.reset();
+   }
+   next->buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(
+       next->context.get(), buffer_type));
+@@ -495,7 +531,20 @@ void GgmlKvPool::reserve(
+     ET_DCHECK_MSG(
+         next->layers.size() == storage_->layers.size(),
+         "KV growth cannot change the layer count");
+-    if (has_batched_device_copy(backend)) {
++    if (staged) {
++      size_t idx = 0;
++      for (size_t i = 0; i < storage_->layers.size(); ++i) {
++        const auto& old = storage_->layers[i];
++        const auto& nl = next->layers[i];
++        for (const auto& [from, to] : {std::pair{old.k, nl.k}, std::pair{old.v, nl.v}}) {
++          const std::vector<uint8_t>& host = staged_rows[idx++];
++          const size_t head_bytes = static_cast<size_t>(from->ne[1]) * from->nb[1];
++          for (int64_t h = 0; h < from->ne[2]; ++h) {
++            ggml_backend_tensor_set(to, host.data() + h * from->nb[2], h * to->nb[2], head_bytes);
++          }
++        }
++      }
++    } else if (has_batched_device_copy(backend)) {
+       copy_device_rows(*storage_, *next);
+     } else {
+       copy_host_rows(*storage_, *next);
+diff --git a/backends/native/runtime/engine/ggml/GgmlCache.h b/backends/native/runtime/engine/ggml/GgmlCache.h
+index 1013e59c0f..6eac59f3f3 100644
+--- a/backends/native/runtime/engine/ggml/GgmlCache.h
++++ b/backends/native/runtime/engine/ggml/GgmlCache.h
+@@ -156,7 +156,8 @@ class GgmlKvPool {
+       ggml_backend_buffer_type_t buffer_type,
+       int rows,
+       std::shared_ptr<Storage> next,
+-      const GgmlKvGrowthLimit& limit) const;
++      const GgmlKvGrowthLimit& limit,
++      size_t reclaim = 0) const;
+ 
+   executorch::extension::llm::cache::CacheGeometry geometry_;
+   std::vector<int> ring_rows_;
