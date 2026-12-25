@@ -21,15 +21,18 @@ f = open(out, "a")
 for ctx in ctxs.split(","):
     for rep in range(int(reps)):
         for mode in modes.split(","):
+            base, _, rest = mode.partition(":"); nd_m = rest.split("+")[0] if rest else nd; adaptive = "ad" in rest.split("+")[1:]
             cmd = [R, "-backend", "native", "-backend_dir", BD, "-pte", f"{W}/model/native-int4/model.ptn", "-tokenizer", TOK, "-native_device", "sycl:1", "-max_session_tokens", str(MS[ctx]),
-                   "-max_new_tokens", nnew, "-temperature", "1.0", "-top_p", "0.95", "-top_k", "64", "-dflash", "-dflash_draft", f"{W}/model/native-int4/dflash2.ptn", "-dflash_n_draft", nd, "-dflash_stats", "-prompt", "x"]
+                   "-max_new_tokens", nnew, "-temperature", "1.0", "-top_p", "0.95", "-top_k", "64", "-dflash", "-dflash_draft", f"{W}/model/native-int4/dflash2.ptn", "-dflash_n_draft", nd_m, "-dflash_stats", "-prompt", "x"]
             env = dict(os.environ, PROMPT_FILE=f"{W}/r3/inc/A{ctx}.txt", MUSE_WARMUP="1", MUSE_MAX_STEP_TOKENS=CHUNK.get(ctx, "2048"), SPEC_TIMING="1", DFLASH_SEED=str(1000 + rep),
-                       GGML_SYCL_MKL_FA_LOWGQA_MIN_Q=os.environ.get("GGML_SYCL_MKL_FA_LOWGQA_MIN_Q", "64"), DFLASH_SAMPLE_DRAFT="1" if mode == "rs" else "0")
+                       GGML_SYCL_MKL_FA_LOWGQA_MIN_Q=os.environ.get("GGML_SYCL_MKL_FA_LOWGQA_MIN_Q", "64"), DFLASH_SAMPLE_DRAFT="1" if base == "rs" else "0")
+            if adaptive: env["DFLASH_ADAPTIVE"] = "1"
+            else: env.pop("DFLASH_ADAPTIVE", None)
             p = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True); err = []
             th = threading.Thread(target=lambda: err.append(p.stderr.read())); th.start(); peak = 0
             while p.poll() is None: peak = max(peak, vram(p.pid)); time.sleep(0.1)
             th.join(); o = err[0]; st = re.search(r"prompt_tokens=(\d+) prefill_ms=([\d.]+) completion_tokens=(\d+) decode_ms=([\d.]+) decode_tok_s=([\d.]+)", o)
-            r = dict(ctx=ctx, mode=mode, rep=rep, n_draft=int(nd), vram_peak_mib=peak / 2**20, chunk=CHUNK.get(ctx, "2048"))
+            r = dict(ctx=ctx, mode=mode, rep=rep, n_draft=int(nd_m), adaptive=adaptive, vram_peak_mib=peak / 2**20, chunk=CHUNK.get(ctx, "2048"))
             if st:
                 s1 = re.search(r"session 1 \w+ proposed (\d+) accepted (\d+) verifies (\d+)", o); ph = re.search(r"spec phase ms/verify: groups \d+ verify ([\d.]+) accept\+commit ([\d.]+) on_accept [\d.]+ propose ([\d.]+)", o)
                 r.update(prompt_tokens=int(st[1]), ttft_ms=float(st[2]), tokens=int(st[3]), decode_ms=float(st[4]), tok_s=float(st[5]))

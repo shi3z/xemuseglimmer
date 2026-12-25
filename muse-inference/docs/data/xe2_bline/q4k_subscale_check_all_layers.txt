@@ -1,0 +1,1 @@
+418 Q4_K tensors (all layers, embed, lm_head), 16 sampled rows each, 208832 super-blocks: blocks with unequal sub-scales or sub-mins: 0; blocks with any sub-scale != 1: 0
