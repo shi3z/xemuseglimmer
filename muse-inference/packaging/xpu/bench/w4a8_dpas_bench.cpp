@@ -170,6 +170,84 @@ static sycl::event gemm(sycl::queue & q, const uint8_t * W, const int8_t * yq, c
         });
 }
 
+// ONE-PLANE variant for QAT g256 weights (every Q4_K sub-scale == 1, checked on the real model): 8 DPAS per super-block instead of 16.
+// TR weight tiles (16 rows each) x NB column blocks (8 columns each) per thread: the activation block of a (sub-block, column block) is loaded once and
+// multiplied with TR weight tiles, which cuts the L2 traffic of the activations (the first version, TR = 1, was bound by it).
+template <int NB, int TR>
+static sycl::event gemm1(sycl::queue & q, const uint8_t * W, const int8_t * yq, const int8_t * ymin, const float * dy, float * out, int M, int N, int bpr) {
+    const int ntiles = M / 16 / TR, ncg = (N + 8 * NB - 1) / (8 * NB);
+    return q.parallel_for(sycl::range<1>((size_t) ntiles * ncg),
+        sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>},
+        [=](sycl::id<1> id) SYCL_ESIMD_KERNEL {
+            const int t0 = (int) (id[0] / ncg) * TR, cg = (int) (id[0] % ncg), cb0 = cg * NB;
+            constexpr int NA = TR * NB * 128;
+            simd<float, NA> oacc = 0.f;
+            for (int blk = 0; blk < bpr; ++blk) {
+                simd<int, NA> aH = 0;
+#pragma unroll
+                for (int c = 0; c < 4; ++c) {
+                    simd<uint32_t, 128> x[TR];
+#pragma unroll
+                    for (int tr = 0; tr < TR; ++tr) x[tr] = block_load<uint32_t, 128>((const uint32_t *) (W + ((size_t) (t0 + tr) * bpr + blk) * TB + c * 512));
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+                        const int j = 2 * c + h;
+                        simd<int8_t, 512> Ba[TR];
+#pragma unroll
+                        for (int tr = 0; tr < TR; ++tr) {
+                            const uint8_t * wb = W + ((size_t) (t0 + tr) * bpr + blk) * TB;
+                            simd<uint32_t, 128> qv = h == 0 ? (x[tr] & 0x0F0F0F0Fu) : ((x[tr] >> 4) & 0x0F0F0F0Fu);
+                            Ba[tr] = qv.template bit_cast_view<int8_t>();  // one plane: sub-scale == 1 for every sub-block (QAT g256), q is 0..15
+
+                        }
+#pragma unroll
+                        for (int cb = 0; cb < NB; ++cb) {
+                            simd<int8_t, 256> A = block_load<int8_t, 256>(yq + ((((size_t) (cb0 + cb) * bpr + blk) * 8 + j) * 256));
+#pragma unroll
+                            for (int tr = 0; tr < TR; ++tr) {
+                                auto ah = aH.template select<128, 1>((tr * NB + cb) * 128);
+                                ah = xmx::dpas<8, 8, int>(simd<int, 128>(ah), Ba[tr], A);
+                            }
+                        }
+                    }
+                }
+#pragma unroll
+                for (int tr = 0; tr < TR; ++tr) {
+                    const uint8_t *    wb = W + ((size_t) (t0 + tr) * bpr + blk) * TB;
+                    simd<uint32_t, 128> bm = 0;
+                    bm.template select<32, 1>(0) = block_load<uint32_t, 32>((const uint32_t *) (wb + O_M));
+                    simd<int8_t, 512> Bm = bm.template bit_cast_view<int8_t>();
+                    simd<float, 16> fd  = convert<float>(block_load<sycl::half, 16>((const sycl::half *) (wb + O_D)));
+                    simd<float, 16> fdm = convert<float>(block_load<sycl::half, 16>((const sycl::half *) (wb + O_DM)));
+                    simd<float, 128> dd = fd.template replicate<8>(), dm = fdm.template replicate<8>();
+#pragma unroll
+                    for (int cb = 0; cb < NB; ++cb) {
+                        const size_t      ib = ((size_t) (cb0 + cb) * bpr + blk);
+                        simd<int8_t, 256> Ah = block_load<int8_t, 256>(ymin + ib * 512);
+                        simd<int8_t, 256> Al = block_load<int8_t, 256>(ymin + ib * 512 + 256);
+                        simd<int, 128>    mh = xmx::dpas<8, 8, int>(Bm, Ah);
+                        simd<int, 128>    ml = xmx::dpas<8, 8, int>(Bm, Al);
+                        simd<float, 8>    d8 = block_load<float, 8>(dy + ib * 8);
+                        simd<float, 128>  dyv = d8.template replicate_vs_w_hs<8, 1, 16, 0>(0);
+                        const int         o = (tr * NB + cb) * 128;
+                        simd<int, 128>    S = aH.template select<128, 1>(o);
+                        simd<int, 128>    Mn = mh * 64 + ml;
+                        oacc.template select<128, 1>(o) += dyv * (dd * convert<float>(S) - dm * convert<float>(Mn));
+                    }
+                }
+            }
+#pragma unroll
+            for (int tr = 0; tr < TR; ++tr)
+#pragma unroll
+                for (int cb = 0; cb < NB; ++cb)
+#pragma unroll
+                    for (int m = 0; m < 8; ++m) {
+                        const int col = (cb0 + cb) * 8 + m;
+                        if (col < N) block_store<float, 16>(out + (size_t) col * M + (t0 + tr) * 16, oacc.template select<16, 1>((tr * NB + cb) * 128 + m * 16));
+                    }
+        });
+}
+
 // ---- CPU references on `rows` sampled rows
 struct Ref { std::vector<double> fp32, deqact, intsch; };
 static Ref cpu_ref(const std::vector<uint8_t> & wq, const std::vector<float> & x, const std::vector<int8_t> & yi, const std::vector<float> & dyc,
@@ -203,6 +281,7 @@ static Ref cpu_ref(const std::vector<uint8_t> & wq, const std::vector<float> & x
 
 int main(int argc, char ** argv) {
     if (argc < 6) { fprintf(stderr, "usage: %s <gpu> <K> <M> <N,N,..> <NB> [reps] [check rows]\n", argv[0]); return 1; }
+    const bool ONEP = getenv("W4A8_ONEPLANE") != nullptr, G256 = ONEP || getenv("W4A8_G256") != nullptr;
     const int gpu = atoi(argv[1]), K = atoi(argv[2]), M = atoi(argv[3]), NBv = atoi(argv[5]), TRv = getenv("W4A8_TR") ? atoi(getenv("W4A8_TR")) : 1, reps = argc > 6 ? atoi(argv[6]) : 10, nchk = argc > 7 ? atoi(argv[7]) : 32;
     std::vector<int> Ns; for (char * p = strtok(argv[4], ","); p; p = strtok(nullptr, ",")) Ns.push_back(atoi(p));
     const int bpr = K / 256, maxN = *std::max_element(Ns.begin(), Ns.end());
@@ -214,6 +293,16 @@ int main(int argc, char ** argv) {
     std::vector<float> wf((size_t) K * 256); std::vector<uint8_t> wq((size_t) M * bpr * sizeof(blk_q4k));
     const size_t rbytes = (size_t) bpr * sizeof(blk_q4k);
     for (int r0 = 0; r0 < M; r0 += 256) { const int rows = std::min(256, M - r0); for (size_t i = 0; i < (size_t) rows * K; ++i) wf[i] = nd(rng); ggml_quantize_chunk(GGML_TYPE_Q4_K, wf.data(), wq.data() + r0 * rbytes, 0, rows, K, nullptr); }
+    if (G256) {  // QAT g256 structure: random nibbles, one fp16 scale and one offset m (0..63) per super-block, all eight 6-bit sub-scales == 1
+        std::mt19937 r2(5); blk_q4k * bl = (blk_q4k *) wq.data();
+        for (size_t b = 0; b < (size_t) M * bpr; ++b) {
+            const int m = (int) (r2() % 63) + 1; const float dd = 0.002f + 0.004f * (r2() % 1000) / 1000.f;
+            bl[b].d = ggml_fp32_to_fp16(dd); bl[b].dmin = ggml_fp32_to_fp16(dd * 0.5f);
+            for (int j = 0; j < 4; ++j) { bl[b].scales[j] = 1; bl[b].scales[j + 4] = (uint8_t) (m | ((m >> 4) << 6)); }
+            for (int j = 4; j < 8; ++j) bl[b].scales[j + 4] = (uint8_t) (1 | ((m & 15) << 4));
+            for (int i = 0; i < 128; ++i) bl[b].qs[i] = (uint8_t) r2();
+        }
+    }
     std::vector<uint8_t> wq_copy = wq;  // to prove the weights are not modified
     std::vector<uint8_t> rp = repack(wq, M, bpr);
     // activations: gaussian with a few outlier channels (x20), like transformer hidden states
@@ -233,7 +322,7 @@ int main(int argc, char ** argv) {
             for (int c0 = 0; c0 < N; c0 += CH) {
                 const int nn = std::min(CH, N - c0), cbo = c0 / 8;
                 const int8_t * yq_ = dYq + (size_t) cbo * bpr * 8 * 256, * ym_ = dYm + (size_t) cbo * bpr * 512; const float * dy_ = dDy + (size_t) cbo * bpr * 8; float * o_ = dO + (size_t) c0 * M;
-#define G(NBX, TRX) if (NBv == NBX && TRv == TRX) gemm<NBX, TRX>(q, dW, yq_, ym_, dy_, o_, M, nn, bpr).wait(); else
+#define G(NBX, TRX) if (NBv == NBX && TRv == TRX) { if (ONEP) gemm1<NBX, TRX>(q, dW, yq_, ym_, dy_, o_, M, nn, bpr).wait(); else gemm<NBX, TRX>(q, dW, yq_, ym_, dy_, o_, M, nn, bpr).wait(); } else
                 G(1, 1) G(2, 1) G(4, 1) G(1, 2) G(2, 2) G(3, 2) G(4, 2) G(1, 3) G(2, 3) G(1, 4) G(2, 4)
                 { fprintf(stderr, "unsupported NB/TR\n"); exit(4); }
 #undef G
