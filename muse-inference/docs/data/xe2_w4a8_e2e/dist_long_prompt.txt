@@ -1,0 +1,54 @@
+workspace/executorchcoreml.xcworkspace
+
+```
+
+2. The runtime tests are in the `test` folder, after updating the tests you can use the Xcode tests navigator to run the tests or use the command line.
+
+```bash
+cd executorch
+
+# There is no need to build the tests.
+sh backends/apple/coreml/srcipts/run_tests.sh
+
+```
+# Setting up Core ML backend
+
+This is a tutorial for setting up the Core ML backend.
+
+## AOT Setup
+
+1. Follow the instructions described in [Setting Up ExecuTorch](../../../docs/source/getting-started-setup.rst) to set up ExecuTorch environment.
+
+
+2. Run the example script to validate that the **Core ML** backend is set up correctly.
+
+```
+cd executorch
+
+# Saves add_coreml_all.pte in the current directory if successful.
+
+python3 -m examples.apple.coreml.scripts.export --model_name add
+
+```
+
+3. You can now integrate the **Core ML** backend in code.
+
+```python
+# Delegate to Core ML backend
+delegated_program_manager = edge_program_manager.to_backend(CoreMLPartitioner())
+```
+
+
+## Integrating Core ML delegate into runtime.
+
+1. Follow the instructions described in [Building with CMake](../../../docs/source/using-executorch-cpp.md#building-with-cmake) to set up CMake build system.
+
+2. Install [Xcode](https://developer.apple.com/xcode/).
+
+3. Install Xcode Command Line Tools.
+
+```bash
+xcode-select --install
+```
+
+4. Build **Core ML** delegate. The following will create `executorch.xc

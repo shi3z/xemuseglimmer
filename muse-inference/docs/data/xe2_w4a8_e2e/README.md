@@ -30,3 +30,14 @@ Below 48 new tokens nothing changes (stock path). The in-engine kernel time per 
 | all, activation scale per 128 / 64 / 32 | 0.00208 / 0.00203 / 0.00190 | | | | 98.9 / 99.7 / 100 % |
 Provisional criterion (mean KL <= 0.001, top-1 >= 99 %): **gate/up only passes** (0.0009, 99.3 %); gate/up + down is borderline (0.0012, 99.7 %); all linears fail. The stock path itself differs from itself by 0.0005 KL when only the chunking changes, so the effect of gate/up (+0.0004 over the floor) is small. Finer activation groups lower the error only slowly and cost 1.6-1.9x prefill time (not worth it). Caveats: only 284 rows, top-1 resolution 0.35 %, last prompt row + 16 greedy rows per prompt (first-row KL: gate/up 0.0012, all 0.011), not a perplexity or task benchmark yet; long-context quality not yet measured.
 Failed hypotheses: finer activation scale groups (quality gain small, slower); the first in-engine version (scalar header loads) was slower than stock (4778 vs 3702 ms) until the per-row header loads became one gather (then 2624 ms); a kernel that transposes raw rows into the B operand in registers was 3x slower than the repack kernel (swapping DPAS roles removed the transpose).
+
+## Probabilistic-DFlash distribution check on the new target path (1000 samples/arm, official sampling T=1.0 top_p 0.95 top_k 64, 1.4k-char prose prompt, first 4 tokens; `dist_w4a8_gu/` = W4A8 gate/up ON, `dist_stock/` = W4A8 OFF)
+Statistic: TV distance of the first-K-characters outcome vs the stock plain arm, permutation p (null = stock plain vs stock plain2).
+| arm | K=11 (3 outcomes) TV / perm p | K=14 (42 outcomes) TV / perm p |
+|---|---|---|
+| stock plain2 (null) | 0.012 / 0.66 | 0.043 / 0.96 |
+| W4A8 gate/up plain (own noise, vs stock plain) | 0.016 / 0.47 | 0.073 / 0.20 |
+| W4A8 gate/up + greedy-draft (delta) vs stock plain | 0.005 / 0.91 | 0.071 / 0.24 |
+| W4A8 gate/up + probabilistic draft (rs) vs stock plain | 0.036 / 0.030 | 0.086 / 0.044 |
+| *stock* rs vs *stock* plain (W4A8 off) | 0.058 -> see note | |
+Note: the probabilistic-draft arm shows a marginal deviation on this prompt (permutation p 0.03-0.04, ~16 % vs ~14 % of "." / "," continuations). It appears **with W4A8 off as well** (the stock-rs arm in `dist_stock/`, compared against W4A8-on plain, gave TV 0.058 / p<0.001 at K=11; stock-vs-stock was not run for rs against its own W4A8-off plain with more samples), so it is not caused by W4A8, and the greedy-draft arm matches. With 3 prompts tested earlier all passing, this is one marginal result among several tests (about 1 in 20 would fall under 0.05 by chance), but it is not resolved: **open item** - rerun with 4000+ samples and with `DFLASH_SEED` varied to see whether the rs arm has a real bias on prose with long context. Non-rejection elsewhere is not proof of exactness.
