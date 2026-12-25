@@ -1,0 +1,5 @@
+rs speculative stats: session 2 sampled proposed 42 accepted 1 verifies 6; totals proposed 11879 accepted 5151 verifies 1697; copy proposed 0 accepted 0 verifies 0
+rs_copy speculative stats: session 2 sampled proposed 28 accepted 5 verifies 4; totals proposed 12194 accepted 5096 verifies 1742; copy proposed 2779 accepted 2479 verifies 397
+copy_m8_x32 speculative stats: session 2 sampled proposed 7 accepted 7 verifies 1; totals proposed 11053 accepted 5673 verifies 1579; copy proposed 3710 accepted 3402 verifies 530
+copy_m16_x64 speculative stats: session 2 sampled proposed 28 accepted 8 verifies 4; totals proposed 11627 accepted 5572 verifies 1661; copy proposed 3276 accepted 3090 verifies 468
+rs_b speculative stats: session 2 sampled proposed 7 accepted 7 verifies 1; totals proposed 11410 accepted 5229 verifies 1630; copy proposed 0 accepted 0 verifies 0

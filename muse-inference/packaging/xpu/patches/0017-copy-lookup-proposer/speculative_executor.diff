@@ -1,0 +1,204 @@
+--- /data/xe2work/r3/speculative_executor.cpp.pre_copy	2026-12-25 09:49:55.656248544 +0000
++++ /data/xe2work/executorch/extension/llm/batching/speculative/speculative_executor.cpp	2026-12-25 09:50:17.334277060 +0000
+@@ -173,7 +173,17 @@
+         return true;
+       });
+     }
+-    return publish(*sid, draft);
++    const auto published = publish(*sid, draft);
++    if (published && copy_) {
++      const auto src = sessions_.find(source);
++      auto dst = sessions_.find(*published);
++      if (src != sessions_.end() && dst != sessions_.end()) {
++        dst->second.hist = src->second.hist;
++        dst->second.hist.resize(
++            std::min(dst->second.hist.size(), static_cast<size_t>(std::max<Position>(upto, 0))), kNoToken);
++      }
++    }
++    return published;
+   }
+ 
+   void set_sampling(
+@@ -354,6 +364,9 @@
+     std::uint64_t proposed = 0;
+     std::uint64_t accepted = 0;
+     std::uint64_t verifies = 0;
++    std::uint64_t copy_proposed = 0;
++    std::uint64_t copy_accepted = 0;
++    std::uint64_t copy_verifies = 0;
+   };
+ 
+   struct Session {
+@@ -374,6 +387,10 @@
+     // currently chosen. 0 = not initialised (use n_draft_).
+     double ad_test[40] = {};
+     double ad_acc[40] = {};
++    // Copy lookup (env DFLASH_COPY): tokens that entered the target cache, by position (kNoToken where unseen), and whether the
++    // current proposals are a copied span.
++    std::vector<Token> hist;
++    bool last_copy = false;
+     int ad_cur = 0;
+     std::uint64_t ad_cycles = 0;
+   };
+@@ -447,6 +464,76 @@
+   // Not a bare acceptance-rate maximiser: a longer draft raises E but costs
+   // verify time, which jumps where the XMX kernel changes column tile.
+   const bool adaptive_ = std::getenv("DFLASH_ADAPTIVE") != nullptr;
++  // Copy lookup proposer (opt-in). A span of the session's own earlier tokens that followed the same last `copy_ctx_` tokens replaces
++  // the drafter's proposals when it holds at least `copy_min_` tokens (at most `copy_max_`). It is a deterministic (delta) draft: q is
++  // left empty, so verification takes the exact path that checks each proposal against the target's own draw; the target
++  // distribution is unchanged, only the speed depends on how often the copy is right.
++  static int env_int(const char* name, int fallback) {
++    const char* e = std::getenv(name);
++    return e != nullptr ? std::atoi(e) : fallback;
++  }
++  static constexpr Token kNoToken = ~static_cast<Token>(0);
++  const bool copy_ = env_int("DFLASH_COPY", 0) != 0;
++  const int copy_min_ = env_int("DFLASH_COPY_MIN", 8);
++  const int copy_max_ = env_int("DFLASH_COPY_MAX", 16);
++  const int copy_ctx_ = env_int("DFLASH_COPY_CTX", 4);
++
++  // Records tokens at positions start, start+1, ... Positions below the current end are overwritten (a rewind or divergence);
++  // positions never seen (a prefix served from the prefix cache) stay kNoToken and never match.
++  void hist_append(Session& session, Position start, const std::vector<Token>& tokens) {
++    if (!copy_ || start < 0) {
++      return;
++    }
++    auto& h = session.hist;
++    h.resize(std::min(h.size(), static_cast<size_t>(start)), kNoToken);
++    h.resize(static_cast<size_t>(start), kNoToken);
++    h.insert(h.end(), tokens.begin(), tokens.end());
++  }
++
++  // The longest earlier continuation of ...hist, pending (the most recent among ties).
++  std::vector<Token> copy_lookup(const Session& session, int cap) const {
++    std::vector<Token> span;
++    if (!session.pending || cap <= 0 || session.hist.empty()) {
++      return span;
++    }
++    const auto& h = session.hist;
++    const Token pending = *session.pending;
++    if (pending == kNoToken) {
++      return span;
++    }
++    const int64_t n = static_cast<int64_t>(h.size()) + 1; // sequence = hist + pending
++    const auto at = [&](int64_t i) { return i < n - 1 ? h[static_cast<size_t>(i)] : pending; };
++    int64_t best = -1;
++    int best_len = 0;
++    int64_t budget = 200000;
++    for (int64_t i = n - 2; i >= copy_ctx_ - 1 && budget-- > 0; --i) {
++      if (at(i) != pending) {
++        continue;
++      }
++      int m = 0;
++      while (m < 32 && i - m >= 0 && at(i - m) == at(n - 1 - m) && at(i - m) != kNoToken) {
++        ++m;
++      }
++      if (m > best_len) {
++        best_len = m;
++        best = i;
++        if (m >= 32) {
++          break;
++        }
++      }
++    }
++    if (best < 0 || best_len < copy_ctx_) {
++      return span;
++    }
++    for (int64_t i = best + 1; i < n && static_cast<int>(span.size()) < cap; ++i) {
++      const Token t = at(i);
++      if (t == kNoToken) {
++        break;
++      }
++      span.push_back(t);
++    }
++    return span;
++  }
+   std::vector<int> alt_; // debug: DFLASH_ALT=7,15 cycles lengths (switch cost)
+   std::uint64_t alt_i_ = 0;
+   double ema_v_[40] = {};  // measured verify ms by proposal count
+@@ -508,13 +595,13 @@
+     if (!log_stats_ || !session.generated) {
+       return;
+     }
+-    char line[256];
++    char line[420];
+     std::snprintf(
+         line,
+         sizeof(line),
+         "speculative stats: session %" PRId64 " %s proposed %" PRIu64
+         " accepted %" PRIu64 " verifies %" PRIu64 "; totals proposed %" PRIu64
+-        " accepted %" PRIu64 " verifies %" PRIu64,
++        " accepted %" PRIu64 " verifies %" PRIu64 "; copy proposed %" PRIu64 " accepted %" PRIu64 " verifies %" PRIu64,
+         static_cast<std::int64_t>(sid),
+         greedy(session) ? "greedy" : "sampled",
+         session.stats.proposed,
+@@ -522,7 +609,10 @@
+         session.stats.verifies,
+         totals_.proposed,
+         totals_.accepted,
+-        totals_.verifies);
++        totals_.verifies,
++        totals_.copy_proposed,
++        totals_.copy_accepted,
++        totals_.copy_verifies);
+     if (on_stats_) {
+       on_stats_(line);
+     } else {
+@@ -679,6 +769,17 @@
+         auto& tokens = proposals.at(j).tokens;
+         tokens.resize(
+             std::min(tokens.size(), static_cast<size_t>(requests.at(j).max_n)));
++        Session& owner_session = *owners.at(j);
++        owner_session.last_copy = false;
++        if (copy_) {
++          const int cap = requests.at(j).max_n >= n_draft_ ? copy_max_ : requests.at(j).max_n;
++          std::vector<Token> span = copy_lookup(owner_session, cap);
++          if (static_cast<int>(span.size()) >= std::min(copy_min_, cap)) {
++            tokens = std::move(span);
++            proposals.at(j).q.clear();
++            owner_session.last_copy = true;
++          }
++        }
+         // No proposals: the session decodes plain next and keeps its drafter.
+         if (!tokens.empty()) {
+           owners.at(j)->proposals = std::move(tokens);
+@@ -795,6 +896,13 @@
+       }
+     }
+ 
++    for (Pending& entry : spans) {
++      if (entry.prepared == 0) {
++        hist_append(sessions_.at(entry.sid), entry.span.start, entry.span.tokens);
++      } else {
++        sessions_.at(entry.sid).hist.clear();
++      }
++    }
+     std::vector<std::pair<SessionId, ProposeRequest>> requests;
+     for (Pending& entry : spans) {
+       Session& session = sessions_.at(entry.sid);
+@@ -1075,7 +1183,15 @@
+         }
+         if (phase_timing_ && n < 40 && k < 40) { ++phase_.hist[n][k]; }
+       }
+-      adapt_update(session, n, k);
++      if (session.last_copy) {
++        for (Stats* stats : {&session.stats, &totals_}) {
++          stats->copy_proposed += n;
++          stats->copy_accepted += k;
++          ++stats->copy_verifies;
++        }
++      } else {
++        adapt_update(session, n, k);
++      }
+       session.pending = correction;
+       session.proposals.reset();
+       if (!refresh_draft(session)) {
+@@ -1084,6 +1200,7 @@
+       std::vector<Token> committed{owner.anchor};
+       committed.insert(
+           committed.end(), output.tokens.begin(), output.tokens.end() - 1);
++      hist_append(session, frontiers[j], committed);
+       accepted.emplace_back(&session, k);
+       ContextRows rows;
+       if (taps_) {

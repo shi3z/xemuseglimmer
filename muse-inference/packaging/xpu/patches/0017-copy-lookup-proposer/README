@@ -1,0 +1,3 @@
+Copy-lookup proposer (opt-in, env DFLASH_COPY=1) in extension/llm/batching/speculative/speculative_executor.cpp. Apply the diff to the executorch checkout.
+Env: DFLASH_COPY_MIN (8: shortest span used), DFLASH_COPY_MAX (16), DFLASH_COPY_CTX (4: tokens that must match, backwards).
+Also changed (runner, not in this diff): MUSE_LIST_PRINT lines now print decode_ms (examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp).
