@@ -1,0 +1,239 @@
+--- /data/xe2work/r3/cell_cache.cpp.orig	2026-12-25 16:10:16.930443758 +0000
++++ /data/xe2work/executorch/extension/llm/cache/cell_cache.cpp	2026-12-25 16:17:11.264553026 +0000
+@@ -30,6 +30,29 @@
+   }
+ }
+ 
++bool CellCache::enable_window_table(int slots, int margin) {
++  int window = 0;
++  for (int w : windows_) {
++    if (w > 0) {
++      if (window > 0 && w != window) {
++        return false; // two window sizes: keep the flat layout
++      }
++      window = w;
++    }
++  }
++  if (window == 0 || slots < window + margin + 1) {
++    return false;
++  }
++  wcap_ = slots;
++  wmargin_ = margin;
++  wwindow_ = window;
++  wpos_.assign(slots, -1);
++  wowners_.assign(slots, 0);
++  wused_end_ = 0;
++  wused_count_ = 0;
++  return true;
++}
++
+ // -- CacheControl ------------------------------------------------------------
+ 
+ int CellCache::capacity() const {
+@@ -46,6 +69,12 @@
+   declared_ = false;
+   step_seq_ids_.clear();
+   step_pos_.clear();
++  if (wcap_ > 0) {
++    std::fill(wpos_.begin(), wpos_.end(), -1);
++    std::fill(wowners_.begin(), wowners_.end(), 0);
++    wused_end_ = 0;
++    wused_count_ = 0;
++  }
+   invalidate_steps();
+ }
+ 
+@@ -111,6 +140,27 @@
+     return std::nullopt;
+   }
+   const uint64_t src_bit = bit(src), dst_bit = bit(*dst);
++  if (wcap_ > 0) {
++    // The clone reads windowed rows [upto - window + 1, upto): they must all
++    // still be held (a source that moved far past `upto` has dropped them).
++    const int top = upto ? *upto : info_[src].max_pos + 1;
++    const int lo = std::max(0, top - wwindow_ + 1);
++    int have = 0;
++    for (int j = 0; j < wused_end_; ++j) {
++      if ((wowners_[j] & src_bit) && wpos_[j] >= lo && wpos_[j] < top) {
++        ++have;
++      }
++    }
++    if (have < top - lo) {
++      reserved_ &= ~dst_bit;
++      return std::nullopt;
++    }
++    for (int j = 0; j < wused_end_; ++j) {
++      if ((wowners_[j] & src_bit) && wpos_[j] < top) {
++        wowners_[j] |= dst_bit;
++      }
++    }
++  }
+   for (int i = 0; i < used_end_; ++i) {
+     if ((owners_[i] & src_bit) && (!upto || pos_[i] < *upto)) {
+       owners_[i] |= dst_bit;
+@@ -141,7 +191,26 @@
+   return true;
+ }
+ 
++void CellCache::free_window_slots(int32_t seq_id, int from) {
++  const uint64_t b = bit(seq_id);
++  for (int j = 0; j < wused_end_; ++j) {
++    if ((wowners_[j] & b) && wpos_[j] >= from) {
++      wowners_[j] &= ~b;
++      if (wowners_[j] == 0) {
++        wpos_[j] = -1;
++        --wused_count_;
++      }
++    }
++  }
++  while (wused_end_ > 0 && wpos_[wused_end_ - 1] < 0) {
++    --wused_end_;
++  }
++}
++
+ void CellCache::drop_from(int32_t seq_id, int from) {
++  if (wcap_ > 0) {
++    free_window_slots(seq_id, from);
++  }
+   const uint64_t b = bit(seq_id);
+   for (int i = 0; i < used_end_; ++i) {
+     if ((owners_[i] & b) && pos_[i] >= from) {
+@@ -290,9 +359,59 @@
+   ++info.count;
+ }
+ 
++// Frees every windowed slot no owner can read again: all its owners moved
++// more than window + margin positions past it.
++void CellCache::evict_window_slots() {
++  for (int j = 0; j < wused_end_; ++j) {
++    if (wpos_[j] < 0) {
++      continue;
++    }
++    bool dead = true;
++    uint64_t owners = wowners_[j];
++    uint64_t keep = 0;
++    while (owners != 0 && dead) {
++      const int s = __builtin_ctzll(owners);
++      owners &= owners - 1;
++      if (wpos_[j] >= info_[s].max_pos - wwindow_ - wmargin_ + 1) {
++        dead = false;
++      }
++    }
++    (void)keep;
++    if (dead) {
++      wowners_[j] = 0;
++      wpos_[j] = -1;
++      --wused_count_;
++    }
++  }
++  while (wused_end_ > 0 && wpos_[wused_end_ - 1] < 0) {
++    --wused_end_;
++  }
++}
++
++bool CellCache::claim_window_slots(int length) {
++  if (wcap_ - wused_count_ < length) {
++    evict_window_slots();
++    if (wcap_ - wused_count_ < length) {
++      return false;
++    }
++  }
++  wcells_.resize(length);
++  int from = 0;
++  for (int i = 0; i < length; ++i) {
++    while (from < wcap_ && wpos_[from] >= 0) {
++      ++from;
++    }
++    wcells_[i] = from++;
++  }
++  return true;
++}
++
+ bool CellCache::place() {
+   const int length = static_cast<int>(step_pos_.size());
+   cells_.resize(length);
++  if (wcap_ > 0 && !claim_window_slots(length)) {
++    return false; // the windowed table is full of rows still readable
++  }
+   // A free cell leaves every cell below it occupied, so the next scan resumes
+   // past it.
+   int from = 0;
+@@ -307,6 +426,17 @@
+   for (int i = 0; i < length; ++i) {
+     claim(cells_[i], step_pos_[i], step_seq_ids_[i]);
+   }
++  peak_used_end_ = std::max(peak_used_end_, used_end_);
++  if (wcap_ > 0) {
++    for (int i = 0; i < length; ++i) {
++      const int j = wcells_[i];
++      wpos_[j] = step_pos_[i];
++      wowners_[j] = bit(step_seq_ids_[i]);
++      wused_end_ = std::max(wused_end_, j + 1);
++      ++wused_count_;
++    }
++    peak_wused_ = std::max(peak_wused_, wused_count_);
++  }
+   return true;
+ }
+ 
+@@ -315,10 +445,12 @@
+   if (it != steps_.end()) {
+     return it->second;
+   }
++  const bool windowed = wcap_ > 0 && window > 0;
++  const int extent = windowed ? wused_end_ : used_end_;
+   CellStep step;
+   step.length = static_cast<int>(cells_.size());
+-  step.read_len = used_end_;
+-  step.cells = cells_;
++  step.read_len = extent;
++  step.cells = windowed ? wcells_ : cells_;
+   if (dflash_block_size_) {
+     const int queries = std::max(1, *dflash_block_size_);
+     for (int begin = 0; begin < step.length;) {
+@@ -334,12 +466,19 @@
+   }
+   if (dflash_block_size_ && query_rows_only_) {
+     step.query_rows_only = true;
+-    step.mask_bits.resize(step.query_rows.size() * used_end_);
++    step.mask_bits.resize(step.query_rows.size() * extent);
+     for (size_t i = 0; i < step.query_rows.size(); ++i) {
+-      build_mask_row(
+-          window,
+-          step.query_rows[i],
+-          step.mask_bits.data() + i * static_cast<size_t>(used_end_));
++      uint8_t* row = step.mask_bits.data() + i * static_cast<size_t>(extent);
++      if (windowed) {
++        build_window_mask_row(step.query_rows[i], row);
++      } else {
++        build_mask_row(window, step.query_rows[i], row);
++      }
++    }
++  } else if (windowed) {
++    step.mask_bits.assign(static_cast<size_t>(step.length) * extent, 0);
++    for (int i = 0; i < step.length; ++i) {
++      build_window_mask_row(i, step.mask_bits.data() + static_cast<size_t>(i) * extent);
+     }
+   } else {
+     step.mask_bits = build_mask(window);
+@@ -371,6 +510,20 @@
+   }
+ }
+ 
++void CellCache::build_window_mask_row(int i, uint8_t* row) const {
++  const uint64_t tok_bit = bit(step_seq_ids_[i]);
++  const int32_t tok_pos = step_pos_[i];
++  const int window = wwindow_;
++  const int32_t oldest = tok_pos - window + 1;
++  for (int j = 0; j < wused_end_; ++j) {
++    row[j] = static_cast<uint8_t>(
++        wpos_[j] >= 0 && (wowners_[j] & tok_bit) &&
++        (dflash_block_size_ || wpos_[j] <= tok_pos) && wpos_[j] >= oldest &&
++        (!dflash_block_size_ ||
++         static_cast<int64_t>(wpos_[j]) - tok_pos < window));
++  }
++}
++
+ } // namespace cache
+ } // namespace llm
+ } // namespace extension

@@ -1,0 +1,1 @@
+{"ctx": "128k", "mode": "rs", "rep": 0, "n_draft": 7, "adaptive": false, "vram_peak_mib": 23808.3828125, "chunk": "512", "prompt_tokens": 127920, "ttft_ms": 0.0, "tokens": 0, "decode_ms": 0.0, "tok_s": 0.0, "verify_ms": 152.122, "accept_commit_ms": 0.297, "propose_ms": 10.845, "kv_alloc_mib": 4108.0, "kv_global_cells": 64432, "kv_window_slots_used": 0, "kv_window_slots": 0}

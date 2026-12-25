@@ -1,0 +1,3 @@
+Layer-aware KV (opt-in: env KV_WIN_SLOTS=<rows>, e.g. 4096 with prefill chunk 512, 8192 with chunk 2048; KV_WIN_MARGIN=128 default).
+Apply each .diff to the matching file of the executorch checkout (paths: extension/llm/cache/cell_cache.{h,cpp}, backends/native/runtime/engine/ggml/GgmlCache.cpp, GgmlExecutor.cpp).
+Requirement: slots >= window(2048) + margin + largest step (prefill chunk), otherwise the step is refused. Unset = stock flat layout.

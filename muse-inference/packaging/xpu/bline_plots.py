@@ -50,3 +50,23 @@ def quality_fig():
     ax[1].set_xticks(list(xs)); ax[1].set_xticklabels([l for _, l in have], rotation=35, ha="right", fontsize=7); ax[1].set_ylabel("top-1 agreement [%]"); ax[1].set_title("Top-1 agreement with the stock path")
     save(fig, "w4a8_quality_by_group")
 quality_fig()
+
+def kv_figs():
+    D3 = D.replace("xe2_bline", "xe2_layer_kv")
+    def load(n):
+        f = f"{D3}/{n}.jsonl"
+        return [json.loads(l) for l in open(f)] if os.path.exists(f) else []
+    flat = load("lc_kv_flat"); r8 = load("lc_kv_ring"); r4 = [r for r in load("lc_kv_ring4096") if r.get("tokens")]
+    if not flat: return
+    kt = {"8k": 8, "16k": 16, "32k": 32, "60k": 60, "128k": 128}
+    fig, ax = plt.subplots(1, 2, figsize=(12, 4.4))
+    for rows, lab, c in [(flat, "flat layout (stock)", "#7f7f7f"), (r8, "layer-aware KV, 8192 window slots", "#1f77b4"), (r4, "layer-aware KV, 4096 window slots", "#d62728")]:
+        if not rows: continue
+        ax[0].plot([kt[r["ctx"]] for r in rows], [r["vram_peak_mib"] / 1024 for r in rows], "o-", color=c, label=lab)
+        ax[1].plot([kt[r["ctx"]] for r in rows], [r["tok_s"] for r in rows], "o-", color=c, label=lab)
+    ax[0].plot([128], [24.0], "x", color="#7f7f7f", ms=10); ax[0].annotate("stock: out of memory at 128K", (128, 23.6), ha="right", fontsize=8, color="#7f7f7f")
+    ax[0].axhline(24, color="k", lw=.6, ls=":"); ax[0].axhline(22, color="g", lw=.6, ls="--"); ax[0].text(9, 22.1, "22 GiB target", color="g", fontsize=8)
+    ax[0].set_xscale("log", base=2); ax[0].set_xlabel("context [K tokens]"); ax[0].set_ylabel("peak resident VRAM [GiB] (DFlash, drm fdinfo)"); ax[0].set_title("KV memory scaling: peak VRAM vs context"); ax[0].legend(fontsize=7)
+    ax[1].set_xscale("log", base=2); ax[1].set_xlabel("context [K tokens]"); ax[1].set_ylabel("decode tok/s (probabilistic DFlash, T=1)"); ax[1].set_title("Long-context DFlash decode (1 run/point)"); ax[1].legend(fontsize=7)
+    save(fig, "kv_memory_scaling_and_long_context")
+kv_figs()

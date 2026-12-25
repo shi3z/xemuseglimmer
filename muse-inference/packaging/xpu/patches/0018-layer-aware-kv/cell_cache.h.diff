@@ -1,0 +1,65 @@
+--- /data/xe2work/r3/cell_cache.h.orig	2026-12-25 16:10:16.931350434 +0000
++++ /data/xe2work/executorch/extension/llm/cache/cell_cache.h	2026-12-25 16:17:11.264250184 +0000
+@@ -121,6 +121,38 @@
+     query_rows_only_ = true;
+   }
+ 
++  // Layer-aware KV (opt-in): windowed layers use a second, small cell table of
++  // `slots` rows instead of the global one. A windowed slot is claimed per
++  // written token and freed when every owning sequence has moved more than
++  // window + margin positions past it (or on rewind / sequence removal), so a
++  // windowed layer stores only the rows it can still read. `margin` must cover
++  // the deepest rewind (a rejected speculative block). Needs exactly one
++  // distinct positive window among the layers; otherwise stays disabled.
++  // Returns whether the table is active.
++  bool enable_window_table(int slots, int margin);
++
++ public:
++  bool window_table_enabled() const {
++    return wcap_ > 0;
++  }
++  int window_used_end() const {
++    return wused_end_;
++  }
++  int window_used_count() const {
++    return wused_count_;
++  }
++  int peak_used_end() const {
++    return peak_used_end_;
++  }
++  int peak_window_used() const {
++    return peak_wused_;
++  }
++  int window_slots() const {
++    return wcap_;
++  }
++
++ protected:
++
+  private:
+   struct SeqInfo {
+     int count = 0;
+@@ -173,6 +205,23 @@
+   std::vector<uint8_t> build_mask(int window) const;
+   // The mask row of the step's token `i`: `used_end_` bytes at `row`.
+   void build_mask_row(int window, int i, uint8_t* row) const;
++  // Same over the windowed table.
++  void build_window_mask_row(int i, uint8_t* row) const;
++  bool claim_window_slots(int length);
++  void free_window_slots(int32_t seq_id, int from);
++  void evict_window_slots();
++
++  // Layer-aware table (see enable_window_table). wcap_ == 0: disabled.
++  int peak_used_end_ = 0;
++  int peak_wused_ = 0;
++  int wcap_ = 0;
++  int wmargin_ = 0;
++  int wwindow_ = 0;
++  int wused_end_ = 0;
++  int wused_count_ = 0;
++  std::vector<int32_t> wpos_;
++  std::vector<uint64_t> wowners_;
++  std::vector<int32_t> wcells_; // the step's windowed slots
+ 
+   int capacity_;
+   const std::optional<int> dflash_block_size_;
