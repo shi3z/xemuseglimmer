@@ -17,3 +17,36 @@ for a, (K, M), nm in zip(ax, [(6656, 19968), (19968, 6656)], ["gate/up: 6656 -> 
     a.set_xscale("log", base=2); a.set_xlabel("N (activation rows)"); a.set_ylabel("speed-up over engine default"); a.set_title(nm); a.axhline(1, color="gray", lw=.5); a.legend(fontsize=8)
 fig.suptitle("QAT g256 W4A8 GEMM on the unchanged Q4_K weights vs the current engine paths (Arc Pro B60, synthetic g256 weights, real shapes)", fontsize=9)
 save(fig, "qat_repack_gemm_performance")
+
+def inc_fig():
+    import statistics as st
+    f = f"{D.replace('xe2_bline', 'xe2_w4a8_e2e')}/incremental_prefill_8k.jsonl"
+    if not os.path.exists(f): return
+    R = collections.defaultdict(list)
+    for l in open(f):
+        r = json.loads(l); R[(r["arm"], r["n_req"])].append((r["prompt_tokens"] - 7623, r["prefill_ms"]))
+    arms = [("off", "#7f7f7f", "stock Q4_K path"), ("w4a8_gu", "#1f77b4", "W4A8 gate/up (KL 0.0009: meets criterion)"), ("w4a8_gu_down", "#ff7f0e", "W4A8 gate/up+down"), ("w4a8_all", "#d62728", "W4A8 all linears (KL 0.0029)")]
+    ns = sorted({k[1] for k in R}); fig, ax = plt.subplots(1, 2, figsize=(12, 4.4))
+    for a, c, lab in arms:
+        xs = [st.median(x[0] for x in R[(a, n)]) for n in ns]; ys = [st.median(x[1] for x in R[(a, n)]) for n in ns]
+        ax[0].plot(xs, ys, "o-", color=c, label=lab)
+        if a != "off": ax[1].plot(xs, [st.median(x[1] for x in R[("off", n)]) / y for n, y in zip(ns, ys)], "o-", color=c, label=lab)
+    ax[0].set_xscale("log", base=2); ax[0].set_yscale("log"); ax[0].set_xlabel("new tokens after an 8k cached prefix"); ax[0].set_ylabel("incremental prefill latency [ms] (median of 3)"); ax[0].legend(fontsize=7); ax[0].set_title("Incremental prefill, prefix cache hit (8k context)")
+    ax[1].axhline(1, color="gray", lw=.6); ax[1].set_xscale("log", base=2); ax[1].set_xlabel("new tokens after an 8k cached prefix"); ax[1].set_ylabel("speed-up over stock"); ax[1].set_title("Speed-up of the opt-in W4A8 path"); ax[1].legend(fontsize=7)
+    save(fig, "incremental_prefill_w4a8")
+inc_fig()
+
+def quality_fig():
+    import glob
+    D2 = D.replace("xe2_bline", "xe2_w4a8_e2e")
+    rows = [("floor", "FP16 path, chunk 256 vs 512\n(noise floor)"), ("gu", "gate/up"), ("down", "down"), ("qkv", "Q/K/V/gate"), ("o", "o_proj"), ("gudown", "gate/up + down"), ("all", "all linears"), ("allg8", "all, act. groups of 32")]
+    have = [(k, l) for k, l in rows if os.path.exists(f"{D2}/quality_{k}.json")]
+    if not have: return
+    J = {k: json.load(open(f"{D2}/quality_{k}.json")) for k, _ in have}
+    fig, ax = plt.subplots(1, 2, figsize=(12, 4.4)); xs = range(len(have))
+    ax[0].bar(xs, [J[k]["kl_mean"] for k, _ in have], color=["#7f7f7f"] + ["#1f77b4"] * (len(have) - 1)); ax[0].axhline(0.001, color="r", ls="--", lw=1); ax[0].text(len(have) - 0.5, 0.00105, "provisional limit 0.001", color="r", ha="right", fontsize=8)
+    ax[0].set_xticks(list(xs)); ax[0].set_xticklabels([l for _, l in have], rotation=35, ha="right", fontsize=7); ax[0].set_ylabel("mean KL(stock || W4A8)"); ax[0].set_title("Quality of the opt-in W4A8 path by matrix group (20 prompts, teacher-forced)")
+    ax[1].bar(xs, [100 * J[k]["top1"] for k, _ in have], color=["#7f7f7f"] + ["#1f77b4"] * (len(have) - 1)); ax[1].axhline(99, color="r", ls="--", lw=1); ax[1].set_ylim(97, 100.2)
+    ax[1].set_xticks(list(xs)); ax[1].set_xticklabels([l for _, l in have], rotation=35, ha="right", fontsize=7); ax[1].set_ylabel("top-1 agreement [%]"); ax[1].set_title("Top-1 agreement with the stock path")
+    save(fig, "w4a8_quality_by_group")
+quality_fig()

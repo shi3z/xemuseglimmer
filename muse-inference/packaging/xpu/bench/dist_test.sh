@@ -9,6 +9,6 @@ for arm in "$@"; do
   X=""; E="DFLASH_SAMPLE_DRAFT=0"
   case $arm in delta|rs) X="-dflash -dflash_draft model/native-int4/dflash2.ptn -dflash_n_draft 7";; esac
   [ $arm = rs ] && E="DFLASH_SAMPLE_DRAFT=1"
-  env $E MUSE_LIST_PRINT=1 MUSE_WARMUP=1 MUSE_PROMPT_LIST=$LIST PROMPT_FILE=$PF timeout 7200 $R -backend native -backend_dir $BD -pte model/native-int4/model.ptn -tokenizer $T -native_device sycl:1 -max_session_tokens 2048 -max_new_tokens 4 -temperature 1.0 -top_p 0.95 -top_k 64 $X -prompt x 2>&1 >/dev/null | grep "^\[listtext" > $O/${TAG}_$arm.txt
+  env $E $DIST_EXTRA MUSE_LIST_PRINT=1 MUSE_WARMUP=1 MUSE_PROMPT_LIST=$LIST PROMPT_FILE=$PF timeout 7200 $R -backend native -backend_dir $BD -pte model/native-int4/model.ptn -tokenizer $T -native_device sycl:1 -max_session_tokens 2048 -max_new_tokens 4 -temperature 1.0 -top_p 0.95 -top_k 64 $X -prompt x 2>&1 >/dev/null | grep "^\[listtext" > $O/${TAG}_$arm.txt
   echo "ARM_DONE $arm $(wc -l < $O/${TAG}_$arm.txt)" >> $O/progress.txt
 done

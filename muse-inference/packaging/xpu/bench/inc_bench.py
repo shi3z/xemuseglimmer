@@ -25,4 +25,5 @@ hit = re.findall(r"prefix[^\n]*(?:hit|restored|reused)[^\n]*", err)
 with open(out, "a") as f:
     for (k, pt, ms, ct), (rep, n) in zip(lst, meta):
         f.write(json.dumps(dict(arm=arm, rep=rep, n_req=n, idx=int(k), prompt_tokens=int(pt), prefill_ms=float(ms), completion_tokens=int(ct))) + "\n")
+if not lst: print(err[-700:])
 print(arm, "requests", len(lst), "of", len(files), "| cache lines:", hit[:2])
