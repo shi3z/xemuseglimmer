@@ -25,7 +25,9 @@ json.dump({f"{k[0]}|{k[1]}": v for k, v in out.items()}, open(outb + ".json", "w
 fig, ax = plt.subplots(1, 3, figsize=(15, 4.4)); w = 0.8 / len(cfgs)
 for i, g in enumerate(cfgs):
     xs = np.arange(len(ctxs)) + (i - (len(cfgs) - 1) / 2) * w
-    ax[0].bar(xs, [out.get((c, g), {}).get("ep_s", 0) for c in ctxs], w, yerr=[out.get((c, g), {}).get("ep_sd", 0) for c in ctxs], label=names.get(g, g))
+    bars = ax[0].bar(xs, [out.get((c, g), {}).get("ep_s", 0) for c in ctxs], w, yerr=[out.get((c, g), {}).get("ep_sd", 0) for c in ctxs], label=names.get(g, g))
+    for b_, c in zip(bars, ctxs):
+        if out.get((c, g), {}).get("turn_ok", 1) < 1: b_.set_hatch("//"); ax[0].text(b_.get_x() + b_.get_width() / 2, 1, "FAILED\nturns", ha="center", fontsize=5, color="k")
     ax[1].bar(xs, [out.get((c, g), {}).get("ttft50", 0) for c in ctxs], w, label=names.get(g, g))
     ax[2].bar(xs, [out.get((c, g), {}).get("vram", 0) for c in ctxs], w, label=names.get(g, g))
 for a, t, y in zip(ax, ["Agent task completion time (6-turn replay episode, prefill+decode)", "Incremental-turn prefill latency, median", "Peak resident VRAM"], ["seconds per episode (mean of 3, +-sd)", "ms", "GiB"]):
