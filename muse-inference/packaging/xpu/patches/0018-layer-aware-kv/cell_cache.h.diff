@@ -1,6 +1,6 @@
 --- /data/xe2work/r3/cell_cache.h.orig	2026-12-25 16:10:16.931350434 +0000
-+++ /data/xe2work/executorch/extension/llm/cache/cell_cache.h	2026-12-25 16:17:11.264250184 +0000
-@@ -121,6 +121,38 @@
++++ /data/xe2work/executorch/extension/llm/cache/cell_cache.h	2026-12-25 20:56:32.074463081 +0000
+@@ -121,6 +121,41 @@
      query_rows_only_ = true;
    }
  
@@ -21,6 +21,9 @@
 +  int window_used_end() const {
 +    return wused_end_;
 +  }
++  uint64_t window_invalid_count() const {
++    return invalidated_;
++  }
 +  int window_used_count() const {
 +    return wused_count_;
 +  }
@@ -39,7 +42,7 @@
   private:
    struct SeqInfo {
      int count = 0;
-@@ -173,6 +205,23 @@
+@@ -173,6 +208,26 @@
    std::vector<uint8_t> build_mask(int window) const;
    // The mask row of the step's token `i`: `used_end_` bytes at `row`.
    void build_mask_row(int window, int i, uint8_t* row) const;
@@ -50,8 +53,11 @@
 +  void evict_window_slots();
 +
 +  // Layer-aware table (see enable_window_table). wcap_ == 0: disabled.
++  uint64_t winvalid_ = ~uint64_t{0}; // sequences whose windowed rows are all held
++  bool invalidate_window_victim();
 +  int peak_used_end_ = 0;
 +  int peak_wused_ = 0;
++  uint64_t invalidated_ = 0;
 +  int wcap_ = 0;
 +  int wmargin_ = 0;
 +  int wwindow_ = 0;

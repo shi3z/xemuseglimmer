@@ -1,5 +1,5 @@
 --- /data/xe2work/r3/cell_cache.cpp.orig	2026-12-25 16:10:16.930443758 +0000
-+++ /data/xe2work/executorch/extension/llm/cache/cell_cache.cpp	2026-12-25 16:17:11.264553026 +0000
++++ /data/xe2work/executorch/extension/llm/cache/cell_cache.cpp	2026-12-25 20:56:32.074552693 +0000
 @@ -30,6 +30,29 @@
    }
  }
@@ -43,10 +43,31 @@
    invalidate_steps();
  }
  
-@@ -111,6 +140,27 @@
+@@ -56,7 +85,7 @@
+     return false;
+   }
+   for (int32_t seq_id : seq_ids) {
+-    if (!valid_seq(seq_id) || !live(seq_id)) {
++    if (!valid_seq(seq_id) || !live(seq_id) || (wcap_ > 0 && !(winvalid_ & bit(seq_id)))) {
+       return false;
+     }
+   }
+@@ -94,6 +123,7 @@
+   for (int32_t seq_id = 0; seq_id < kMaxSeqs; ++seq_id) {
+     if (!live(seq_id)) {
+       reserved_ |= bit(seq_id);
++      winvalid_ |= bit(seq_id);
+       return seq_id;
+     }
+   }
+@@ -111,6 +141,31 @@
      return std::nullopt;
    }
    const uint64_t src_bit = bit(src), dst_bit = bit(*dst);
++  if (wcap_ > 0 && !(winvalid_ & src_bit)) {
++    reserved_ &= ~dst_bit;
++    return std::nullopt;
++  }
 +  if (wcap_ > 0) {
 +    // The clone reads windowed rows [upto - window + 1, upto): they must all
 +    // still be held (a source that moved far past `upto` has dropped them).
@@ -71,7 +92,7 @@
    for (int i = 0; i < used_end_; ++i) {
      if ((owners_[i] & src_bit) && (!upto || pos_[i] < *upto)) {
        owners_[i] |= dst_bit;
-@@ -141,7 +191,26 @@
+@@ -141,7 +196,26 @@
    return true;
  }
  
@@ -98,7 +119,7 @@
    const uint64_t b = bit(seq_id);
    for (int i = 0; i < used_end_; ++i) {
      if ((owners_[i] & b) && pos_[i] >= from) {
-@@ -290,9 +359,59 @@
+@@ -290,9 +364,96 @@
    ++info.count;
  }
  
@@ -131,11 +152,48 @@
 +  }
 +}
 +
++// Under pressure, drops the windowed rows of the idle sequence (not in this step) that is furthest behind, usually an old prefix capture: it can no
++// longer be cloned or stepped (both are refused, never served with missing rows). Returns false when there is no such sequence.
++bool CellCache::invalidate_window_victim() {
++  uint64_t in_step = 0;
++  for (int32_t s : step_seq_ids_) {
++    in_step |= bit(s);
++  }
++  int victim = -1;
++  for (int s = 0; s < kMaxSeqs; ++s) {
++    if ((reserved_ & bit(s)) && (winvalid_ & bit(s)) && !(in_step & bit(s)) && info_[s].count > 0 &&
++        (victim < 0 || info_[s].max_pos < info_[victim].max_pos)) {
++      victim = s;
++    }
++  }
++  if (victim < 0) {
++    return false;
++  }
++  const uint64_t b = bit(victim);
++  winvalid_ &= ~b;
++  ++invalidated_;
++  for (int j = 0; j < wused_end_; ++j) {
++    if (wowners_[j] & b) {
++      wowners_[j] &= ~b;
++      if (wowners_[j] == 0) {
++        wpos_[j] = -1;
++        --wused_count_;
++      }
++    }
++  }
++  while (wused_end_ > 0 && wpos_[wused_end_ - 1] < 0) {
++    --wused_end_;
++  }
++  return true;
++}
++
 +bool CellCache::claim_window_slots(int length) {
 +  if (wcap_ - wused_count_ < length) {
 +    evict_window_slots();
-+    if (wcap_ - wused_count_ < length) {
-+      return false;
++    while (wcap_ - wused_count_ < length) {
++      if (!invalidate_window_victim()) {
++        return false;
++      }
 +    }
 +  }
 +  wcells_.resize(length);
@@ -158,7 +216,7 @@
    // A free cell leaves every cell below it occupied, so the next scan resumes
    // past it.
    int from = 0;
-@@ -307,6 +426,17 @@
+@@ -307,6 +468,17 @@
    for (int i = 0; i < length; ++i) {
      claim(cells_[i], step_pos_[i], step_seq_ids_[i]);
    }
@@ -176,7 +234,7 @@
    return true;
  }
  
-@@ -315,10 +445,12 @@
+@@ -315,10 +487,12 @@
    if (it != steps_.end()) {
      return it->second;
    }
@@ -191,7 +249,7 @@
    if (dflash_block_size_) {
      const int queries = std::max(1, *dflash_block_size_);
      for (int begin = 0; begin < step.length;) {
-@@ -334,12 +466,19 @@
+@@ -334,12 +508,19 @@
    }
    if (dflash_block_size_ && query_rows_only_) {
      step.query_rows_only = true;
@@ -216,7 +274,7 @@
      }
    } else {
      step.mask_bits = build_mask(window);
-@@ -371,6 +510,20 @@
+@@ -371,6 +552,20 @@
    }
  }
  

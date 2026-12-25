@@ -1,5 +1,5 @@
 --- /data/xe2work/r3/speculative_executor.cpp.pre_copy	2026-12-25 09:49:55.656248544 +0000
-+++ /data/xe2work/executorch/extension/llm/batching/speculative/speculative_executor.cpp	2026-12-25 09:50:17.334277060 +0000
++++ /data/xe2work/executorch/extension/llm/batching/speculative/speculative_executor.cpp	2026-12-25 16:32:46.220403918 +0000
 @@ -173,7 +173,17 @@
          return true;
        });
@@ -40,7 +40,7 @@
      int ad_cur = 0;
      std::uint64_t ad_cycles = 0;
    };
-@@ -447,6 +464,76 @@
+@@ -447,6 +464,89 @@
    // Not a bare acceptance-rate maximiser: a longer draft raises E but costs
    // verify time, which jumps where the XMX kernel changes column tile.
    const bool adaptive_ = std::getenv("DFLASH_ADAPTIVE") != nullptr;
@@ -57,6 +57,11 @@
 +  const int copy_min_ = env_int("DFLASH_COPY_MIN", 8);
 +  const int copy_max_ = env_int("DFLASH_COPY_MAX", 16);
 +  const int copy_ctx_ = env_int("DFLASH_COPY_CTX", 4);
++  // A copy span this long skips the DFlash draft call for that cycle (the drafter only absorbs the committed rows); 0 = never skip.
++  const int copy_skip_ = env_int("DFLASH_COPY_SKIP", 0);
++  mutable double copy_lookup_ms_ = 0;
++  mutable std::uint64_t copy_lookups_ = 0;
++  std::uint64_t copy_skipped_ = 0;
 +
 +  // Records tokens at positions start, start+1, ... Positions below the current end are overwritten (a rewind or divergence);
 +  // positions never seen (a prefix served from the prefix cache) stay kNoToken and never match.
@@ -72,6 +77,14 @@
 +
 +  // The longest earlier continuation of ...hist, pending (the most recent among ties).
 +  std::vector<Token> copy_lookup(const Session& session, int cap) const {
++    const auto t0 = Clk::now();
++    std::vector<Token> span = copy_lookup_impl(session, cap);
++    copy_lookup_ms_ += ms_since(t0);
++    ++copy_lookups_;
++    return span;
++  }
++
++  std::vector<Token> copy_lookup_impl(const Session& session, int cap) const {
 +    std::vector<Token> span;
 +    if (!session.pending || cap <= 0 || session.hist.empty()) {
 +      return span;
@@ -117,7 +130,7 @@
    std::vector<int> alt_; // debug: DFLASH_ALT=7,15 cycles lengths (switch cost)
    std::uint64_t alt_i_ = 0;
    double ema_v_[40] = {};  // measured verify ms by proposal count
-@@ -508,13 +595,13 @@
+@@ -508,13 +608,13 @@
      if (!log_stats_ || !session.generated) {
        return;
      }
@@ -133,7 +146,7 @@
          static_cast<std::int64_t>(sid),
          greedy(session) ? "greedy" : "sampled",
          session.stats.proposed,
-@@ -522,7 +609,10 @@
+@@ -522,12 +622,22 @@
          session.stats.verifies,
          totals_.proposed,
          totals_.accepted,
@@ -145,7 +158,19 @@
      if (on_stats_) {
        on_stats_(line);
      } else {
-@@ -679,6 +769,17 @@
+       ET_LOG(Info, "%s", line);
+     }
++    if (copy_) {
++      char c[200];
++      std::snprintf(
++          c, sizeof(c), "copy lookup: %" PRIu64 " lookups, %.3f ms total (%.4f ms each), %" PRIu64 " draft calls skipped",
++          copy_lookups_, copy_lookup_ms_, copy_lookups_ ? copy_lookup_ms_ / copy_lookups_ : 0.0, copy_skipped_);
++      if (on_stats_) { on_stats_(c); } else { ET_LOG(Info, "%s", c); }
++    }
+     if (phase_timing_ && phase_.groups > 0) {
+       char t[420];
+       std::snprintf(
+@@ -679,6 +789,17 @@
          auto& tokens = proposals.at(j).tokens;
          tokens.resize(
              std::min(tokens.size(), static_cast<size_t>(requests.at(j).max_n)));
@@ -163,7 +188,7 @@
          // No proposals: the session decodes plain next and keeps its drafter.
          if (!tokens.empty()) {
            owners.at(j)->proposals = std::move(tokens);
-@@ -795,6 +896,13 @@
+@@ -795,6 +916,13 @@
        }
      }
  
@@ -177,7 +202,7 @@
      std::vector<std::pair<SessionId, ProposeRequest>> requests;
      for (Pending& entry : spans) {
        Session& session = sessions_.at(entry.sid);
-@@ -1075,7 +1183,15 @@
+@@ -1075,7 +1203,16 @@
          }
          if (phase_timing_ && n < 40 && k < 40) { ++phase_.hist[n][k]; }
        }
@@ -191,10 +216,11 @@
 +      } else {
 +        adapt_update(session, n, k);
 +      }
++      session.last_copy = false;
        session.pending = correction;
        session.proposals.reset();
        if (!refresh_draft(session)) {
-@@ -1084,6 +1200,7 @@
+@@ -1084,6 +1221,7 @@
        std::vector<Token> committed{owner.anchor};
        committed.insert(
            committed.end(), output.tokens.begin(), output.tokens.end() - 1);
@@ -202,3 +228,29 @@
        accepted.emplace_back(&session, k);
        ContextRows rows;
        if (taps_) {
+@@ -1102,7 +1240,24 @@
+       if (const int max_n = std::min(
+               drafts_within_limit(target_->frontier(owner.sid)),
+               adaptive_cap(session));
+-          max_n > 0) {
++          max_n > 0 && copy_ && copy_skip_ > 0 && plain_drafter_ &&
++          max_n >= n_draft_) {
++        std::vector<Token> span = copy_lookup(session, copy_max_);
++        if (static_cast<int>(span.size()) >= copy_skip_) {
++          // A long, verified-later copy: skip this cycle's draft call; the drafter only absorbs the committed rows.
++          session.proposals = std::move(span);
++          session.q.clear();
++          session.last_copy = true;
++          ++copy_skipped_;
++          observed.push_back(
++              {*session.draft, frontiers[j], std::move(committed), rows});
++          observers.push_back(&session);
++        } else {
++          ahead.emplace_back(
++              owner.sid,
++              request(session, frontiers[j], std::move(committed), std::move(rows), correction, max_n));
++        }
++      } else if (max_n > 0) {
+         ahead.emplace_back(
+             owner.sid,
+             request(
