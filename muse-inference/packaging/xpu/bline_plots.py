@@ -118,3 +118,21 @@ def gemm_map():
         for j in range(len(Ns)): ax.text(j, i, f"{M[i, j]:.2f}", ha="center", va="center", fontsize=7)
     ax.set_xlabel("GEMM columns N (= prefill chunk / verify rows)"); ax.set_title("GEMM dispatch map: E2E prefill speed-up of the W4A8 route over the stock route (>1 = W4A8 wins)"); fig.colorbar(im, ax=ax); save(fig, "gemm_dispatch_map")
 gemm_map()
+
+def draft_fig():
+    j = json.load(open(f"{D.replace('xe2_bline', 'xe2_spec')}/p5_draft_latency.json")); c = j["configs"]["TILE attention for GQA<8 (adopted)"]
+    f = f"{D.replace('xe2_bline', 'xe2_draft_latency')}/propose_ms_layer_aware_kv.jsonl"
+    R = collections.defaultdict(list)
+    for l in open(f):
+        r = json.loads(l); R[(r["cfg"].split()[0].replace("KV_WIN_SLOTS=", ""), r["ctx"])].append(r["propose_ms"])
+    fig, ax = plt.subplots(1, 2, figsize=(12, 4.2))
+    parts = [("weight GEMMs (42 launches, ~390 GB/s)", c["weights_gemm"]), ("selector sgemm (fp32)", c["selector_sgemm"]), ("attention", c["attention"]), ("elementwise / small kernels", c["elementwise_other"]), ("device idle in span", c["idle_in_span"])]
+    b = 0
+    for n, v in parts: ax[0].bar(0, v, bottom=b, label=f"{n}: {v:.2f} ms"); b += v
+    ax[0].axhline(10, color="r", ls="--", lw=1); ax[0].text(0.45, 10.1, "10 ms goal", color="r", fontsize=8); ax[0].set_xticks([0]); ax[0].set_xticklabels(["one draft call (unitrace, 2K ctx,\nround 3; host time 11.3 ms)"]); ax[0].set_ylabel("ms"); ax[0].legend(fontsize=7, loc="upper right"); ax[0].set_title("Draft latency breakdown (device timeline)")
+    labs = {"0": "flat KV", "2816": "layer-aware KV, 2816 slots", "4096": "layer-aware KV, 4096 slots"}
+    for i, k in enumerate(["0", "2816", "4096"]):
+        ax[1].bar(np.arange(2) + (i - 1) * 0.27, [np.mean(R[(k, c2)]) for c2 in ["8k", "16k"]], 0.27, label=labs[k])
+    ax[1].axhline(10, color="r", ls="--", lw=1); ax[1].set_xticks([0, 1]); ax[1].set_xticklabels(["8K", "16K"]); ax[1].set_ylabel("host propose ms (mean of 2 runs)"); ax[1].set_title("Measured propose latency vs KV layout"); ax[1].legend(fontsize=7)
+    save(fig, "draft_latency_breakdown")
+draft_fig()

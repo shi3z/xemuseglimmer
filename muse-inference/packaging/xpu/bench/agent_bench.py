@@ -42,6 +42,9 @@ while pr.poll() is None: peakv = max(peakv, vram(pr.pid)); time.sleep(0.2)
 th.join(); err = buf[0]
 lst = re.findall(r"\[list (\d+)\] prompt_tokens=(\d+) prefill_ms=([\d.]+) completion_tokens=(\d+) decode_ms=([\d.]+)", err); txt = dict(re.findall(r"\[listtext (\d+)\] \"(.*)\"$", err, re.M))
 def valid(t):
+    t = t.rstrip("\\")
+    try: t = json.loads('"' + t + '"')
+    except Exception: t = t.replace('\\"', '"')
     t = t.encode().decode("unicode_escape", errors="ignore") if "\\u" in t else t
     for m in re.finditer(r"\{", t):
         for end in range(len(t), m.start(), -1):
