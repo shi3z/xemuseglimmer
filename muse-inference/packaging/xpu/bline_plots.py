@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Graphs for the B-Line port work. usage: bline_plots.py <data dir> <img dir>   (run with the venv python -I)"""
+import numpy as np
 import json, os, sys, collections
 import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
 D, I = sys.argv[1:3]; os.makedirs(I, exist_ok=True)
@@ -70,3 +71,36 @@ def kv_figs():
     ax[1].set_xscale("log", base=2); ax[1].set_xlabel("context [K tokens]"); ax[1].set_ylabel("decode tok/s (probabilistic DFlash, T=1)"); ax[1].set_title("Long-context DFlash decode (1 run/point)"); ax[1].legend(fontsize=7)
     save(fig, "kv_memory_scaling_and_long_context")
 kv_figs()
+
+def mp_figs():
+    D4 = D.replace("xe2_bline", "xe2_mixed_precision")
+    def rd(n):
+        f = f"{D4}/{n}.jsonl"
+        return [json.loads(l) for l in open(f)] if os.path.exists(f) else []
+    ab = rd("ablation")
+    if ab:
+        T = ["gate", "up", "down", "q", "k", "v", "o", "ag"]; G = [f"{a}-{min(a + 3, 51)}" for a in range(0, 52, 4)]
+        M = np.full((len(T), len(G)), np.nan)
+        for r in ab:
+            if "@" in r["name"] and r["name"].split("@")[0] in T and "-" in r["name"]:
+                M[T.index(r["name"].split("@")[0]), G.index(r["name"].split("@")[1])] = r["kl_mean"] * 1e5
+        fig, ax = plt.subplots(figsize=(11, 4.2)); im = ax.imshow(M, aspect="auto", cmap="viridis_r" if False else "magma_r")
+        ax.set_xticks(range(len(G))); ax.set_xticklabels(G, rotation=45, fontsize=7); ax.set_yticks(range(len(T))); ax.set_yticklabels(T)
+        for i in range(len(T)):
+            for j in range(len(G)): ax.text(j, i, f"{M[i, j]:.0f}", ha="center", va="center", fontsize=6, color="w" if M[i, j] > np.nanmax(M) * .5 else "k")
+        ax.set_xlabel("transformer layers (group of 4)"); ax.set_ylabel("matrix"); ax.set_title("Layer-wise quantization sensitivity: mean KL x1e-5 when only this matrix group runs W4A8 (6 prompts, chunk 256)")
+        fig.colorbar(im, ax=ax, label="mean KL x1e-5"); save(fig, "layerwise_quantization_sensitivity")
+    gr = rd("greedy_opt"); gh = rd("greedy_held"); tg = {r["name"]: r for r in rd("typegain")}
+    if gr:
+        fig, ax = plt.subplots(figsize=(7.5, 4.6))
+        for rows, lab, c in [(gr, "greedy order, optimisation prompts (6)", "#1f77b4"), (gh, "greedy order, held-out prompts (12)", "#d62728")]:
+            if not rows: continue
+            b = next((r["prefill_ms_total"] for r in rows if r["name"] == "none"), None)
+            if b is None: b = next(r["prefill_ms_total"] for r in ab if r["name"] == "none")
+            pts = [(r["kl_mean"], b / r["prefill_ms_total"]) for r in rows if r["name"].startswith("greedy")]
+            ax.plot([p[0] for p in pts], [p[1] for p in pts], "o-", color=c, label=lab)
+            for r in rows:
+                if r["name"] in ("gate+up", "all"): ax.plot([r["kl_mean"]], [b / r["prefill_ms_total"]], "s" if r["name"] == "all" else "^", color=c, mfc="none", label=f"{r['name']} ({'held-out' if rows is gh else 'opt'})")
+        ax.axvline(0.001, color="g", ls="--", lw=1); ax.text(0.00102, 1.02, "KL 0.001", color="g", fontsize=8)
+        ax.set_xlabel("mean KL vs stock path"); ax.set_ylabel("prefill speed-up (chunk 256, same prompts)"); ax.set_title("Mixed-precision W4A8: performance-accuracy frontier"); ax.legend(fontsize=6); save(fig, "mixed_precision_frontier")
+mp_figs()

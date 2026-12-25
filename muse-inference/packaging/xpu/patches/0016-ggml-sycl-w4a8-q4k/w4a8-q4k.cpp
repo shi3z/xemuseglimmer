@@ -6,11 +6,14 @@
 #include <sycl/ext/intel/esimd.hpp>
 #include <sycl/ext/intel/esimd/xmx/dpas.hpp>
 #include <sycl/ext/intel/experimental/grf_size_properties.hpp>
+#include <sys/stat.h>
+#include <cstdio>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <string>
 #include <vector>
 #include <unordered_map>
 
@@ -18,7 +21,7 @@ using namespace sycl::ext::intel::esimd;
 namespace xmx = sycl::ext::intel::esimd::xmx;
 
 namespace {
-float * g_chk_dev = nullptr; size_t g_chk_n = 0;
+float * g_chk_dev = nullptr; size_t g_chk_n = 0; std::string g_chk_name; double g_chk_ratio = 0, g_chk_frac = 0; bool g_chk_valid = false;
 std::mutex g_mu;
 std::unordered_map<const void *, bool> g_eligible;
 
@@ -154,6 +157,44 @@ void ggml_sycl_w4a8_register_q4k(const void * data_device, int64_t nblocks, dpct
     if (h) GGML_LOG_WARN("w4a8: tensor %p has %d ineligible super-blocks, using the normal path\n", data_device, h);
 }
 
+// Per-weight selection (env GGML_SYCL_W4A8_SEL): rules "types@layers" joined by ';', e.g. "gate,up@0-51;down@8-43;q,k,v,o@20-30".
+// types: q k v o ag (attention gate) gate up down; layers: lo-hi or a single index or '*'. A weight (identified by its tensor name,
+// 'layers.N.<module>') is used by the W4A8 path iff a rule matches. Unset = every weight passes the shape filters.
+struct SelRule { unsigned types; int lo, hi; };
+static std::vector<SelRule> parse_sel(const char * e) {
+    std::vector<SelRule> out; std::string s(e); size_t pos = 0;
+    while (pos <= s.size()) {
+        size_t nx = s.find(';', pos); std::string r = s.substr(pos, nx == std::string::npos ? std::string::npos : nx - pos); pos = nx == std::string::npos ? s.size() + 1 : nx + 1;
+        if (r.empty()) continue; size_t at = r.find('@'); std::string ty = r.substr(0, at), ly = at == std::string::npos ? "*" : r.substr(at + 1);
+        unsigned m = 0; size_t p2 = 0;
+        while (p2 <= ty.size()) { size_t c = ty.find(',', p2); std::string t = ty.substr(p2, c == std::string::npos ? std::string::npos : c - p2); p2 = c == std::string::npos ? ty.size() + 1 : c + 1;
+            static const char * names[] = {"q", "k", "v", "o", "ag", "gate", "up", "down"}; for (int i = 0; i < 8; ++i) if (t == names[i]) m |= 1u << i; if (t == "all") m = 255; }
+        int lo = 0, hi = 1 << 20; if (ly != "*") { lo = atoi(ly.c_str()); size_t d = ly.find('-'); hi = d == std::string::npos ? lo : atoi(ly.c_str() + d + 1); }
+        out.push_back({m, lo, hi});
+    }
+    return out;
+}
+static bool weight_selected(const ggml_tensor * w) {
+    // GGML_SYCL_W4A8_SEL: rules inline; GGML_SYCL_W4A8_SELFILE: rules in a file that is re-read whenever it changes (lets a driver switch the
+    // configuration between requests of one resident process).
+    static const char * e = getenv("GGML_SYCL_W4A8_SEL"); static const char * f = getenv("GGML_SYCL_W4A8_SELFILE"); if (!e && !f) return true;
+    static std::mutex mu; static std::vector<SelRule> rules; static bool loaded = false; static long long stamp = -1; static std::unordered_map<const void *, bool> memo;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        if (f) {
+            struct stat sb; long long st = stat(f, &sb) == 0 ? (long long) sb.st_mtim.tv_sec * 1000000000LL + sb.st_mtim.tv_nsec + sb.st_size : -2;
+            if (st != stamp) { stamp = st; std::string txt; if (FILE * fp = fopen(f, "r")) { char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, fp)) > 0) txt.append(b, n); fclose(fp); } while (!txt.empty() && (txt.back() == '\n' || txt.back() == ' ')) txt.pop_back(); rules = parse_sel(txt.c_str()); memo.clear(); loaded = true; }
+        } else if (!loaded) { rules = parse_sel(e); loaded = true; }
+        auto it = memo.find(w->data); if (it != memo.end()) return it->second;
+    }
+    const std::string n(w->name); int layer = -1, type = -1; size_t l = n.find("layers."); if (l != std::string::npos) layer = atoi(n.c_str() + l + 7);
+    if (n.find("self_attn.q_proj") != std::string::npos) type = 0; else if (n.find("self_attn.k_proj") != std::string::npos) type = 1; else if (n.find("self_attn.v_proj") != std::string::npos) type = 2;
+    else if (n.find("self_attn.o_proj") != std::string::npos) type = 3; else if (n.find("self_attn.gate") != std::string::npos) type = 4; else if (n.find("mlp.gate") != std::string::npos) type = 5;
+    else if (n.find("mlp.up_proj") != std::string::npos) type = 6; else if (n.find("mlp.down_proj") != std::string::npos) type = 7;
+    bool ok = false; for (const auto & r : rules) if (type >= 0 && (r.types >> type & 1) && layer >= r.lo && layer <= r.hi) ok = true;
+    std::lock_guard<std::mutex> lk(mu); memo[w->data] = ok; return ok;
+}
+
 bool ggml_sycl_w4a8_q4k_try(ggml_backend_sycl_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     if (!env_on() || src0->type != GGML_TYPE_Q4_K || src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) return false;
     static const int minN = env_int("GGML_SYCL_W4A8_MIN_N", 48), maxN = env_int("GGML_SYCL_W4A8_MAX_N", 384);
@@ -161,11 +202,14 @@ bool ggml_sycl_w4a8_q4k_try(ggml_backend_sycl_context & ctx, const ggml_tensor *
     static const int minM = env_int("GGML_SYCL_W4A8_MIN_M", 0), maxM = env_int("GGML_SYCL_W4A8_MAX_M", 1 << 30);
     static const int minK = env_int("GGML_SYCL_W4A8_MIN_K", 0), maxK = env_int("GGML_SYCL_W4A8_MAX_K", 1 << 30);
     if (M < minM || M > maxM || K < minK || K > maxK) return false;
+    if (!weight_selected(src0)) return false;
     if (N < minN || N > maxN || src0->ne[2] != 1 || src0->ne[3] != 1 || src1->ne[2] != 1 || src1->ne[3] != 1 || K % 256 || M % 8) return false;
     if (src1->nb[0] != 4 || src1->nb[1] != (size_t) K * 4 || !ggml_is_contiguous(dst) || dst->ne[0] != M) return false;
     ggml_tensor_extra_gpu * extra = static_cast<ggml_tensor_extra_gpu *>(src0->extra);
     if (!extra || !extra->optimized_feature.reorder) return false;
     { std::lock_guard<std::mutex> lk(g_mu); auto it = g_eligible.find(src0->data); if (it == g_eligible.end() || !it->second) return false; }
+    static const bool names = getenv("GGML_SYCL_W4A8_NAMES") != nullptr;  // debug: first sighting of every weight (name, shape, ordinal)
+    if (names) { static std::map<const void *, int> seen; if (seen.emplace(src0->data, (int) seen.size()).second) GGML_LOG_INFO("w4a8 weight #%d name '%s' M=%lld K=%lld N=%lld\n", (int) seen.size() - 1, src0->name, (long long) M, (long long) K, (long long) N); }
     const int bpr = (int) (K / 256); const int64_t nb = M * bpr; const int n = (int) N; const int nbg = (n + 15) / 16;
     ggml_sycl_pool_alloc<int8_t> yq(ctx.pool(), (size_t) nbg * bpr * 8 * 512);
     static const int GS = env_int("GGML_SYCL_W4A8_GROUPS", 1);  // activation scale groups per 256-block: 1 (per 256), 2 (128), 4 (64), 8 (32)
@@ -179,6 +223,13 @@ bool ggml_sycl_w4a8_q4k_try(ggml_backend_sycl_context & ctx, const ggml_tensor *
     if (tm) { q->wait(); t1 = clk::now(); }
     const uint8_t * W = (const uint8_t *) src0->data; float * out = (float *) dst->data;
     static const bool check = getenv("GGML_SYCL_W4A8_CHECK") != nullptr;  // debug: write to a side buffer, let the normal path fill dst, compare
+    static std::string chk_name; static double chk_ratio = 0, chk_frac = 0;
+    if (check) {
+        chk_name = src0->name; std::vector<float> h((size_t) K * N); q->wait(); q->memcpy(h.data(), src1->data, h.size() * 4).wait();
+        double mx_ratio = 0; size_t big = 0, blocks = 0;  // per (token, 256-block): max|x| / rms
+        for (int64_t t = 0; t < N; ++t) for (int64_t b = 0; b < K / 256; ++b) { const float * x = h.data() + t * K + b * 256; double ss = 0, mx = 0; for (int i = 0; i < 256; ++i) { ss += (double) x[i] * x[i]; mx = std::max(mx, (double) std::fabs(x[i])); } const double r = mx / std::sqrt(ss / 256 + 1e-30); mx_ratio = std::max(mx_ratio, r); big += r > 8.0; ++blocks; }
+        chk_ratio = mx_ratio; chk_frac = (double) big / blocks; g_chk_name = chk_name; g_chk_ratio = chk_ratio; g_chk_frac = chk_frac; g_chk_valid = true;
+    }
     if (check) { if (g_chk_dev) sycl::free(g_chk_dev, *q); g_chk_n = (size_t) M * N; g_chk_dev = sycl::malloc_device<float>(g_chk_n, *q); out = g_chk_dev; }
 #define DISPATCH(NGV) if (GS == NGV) { \
         if (n <= 16) gemm<1, 1, NGV>(q, W, nb, yq.get(), dy.get(), ys.get(), out, (int) M, n, bpr); \
@@ -196,11 +247,12 @@ bool ggml_sycl_w4a8_q4k_try(ggml_backend_sycl_context & ctx, const ggml_tensor *
 }
 
 void ggml_sycl_w4a8_check_compare(dpct::queue_ptr q, const ggml_tensor * dst) {
-    if (!g_chk_dev) return;
+    if (!g_chk_dev || !g_chk_valid) return;
+    g_chk_valid = false;
     std::vector<float> a(g_chk_n), b(g_chk_n); q->wait();
     q->memcpy(a.data(), g_chk_dev, g_chk_n * 4).wait(); q->memcpy(b.data(), dst->data, g_chk_n * 4).wait();
     double e = 0, n = 0, dot = 0, aa = 0;
     for (size_t i = 0; i < g_chk_n; ++i) { e += (double) (a[i] - b[i]) * (a[i] - b[i]); n += (double) b[i] * b[i]; dot += (double) a[i] * b[i]; aa += (double) a[i] * a[i]; }
     static int cnt = 0;
-    if (cnt++ < 100000) GGML_LOG_INFO("w4a8 check: M=%lld N=%lld rel_rmse %.3e cos %.6f\n", (long long) dst->ne[0], (long long) dst->ne[1], std::sqrt(e / n), dot / std::sqrt(aa * n + 1e-30));
+    if (cnt++ < 1000000) GGML_LOG_INFO("w4a8 check: name %s M=%lld N=%lld rel_rmse %.3e cos %.6f act_max_over_rms %.2f frac_blocks_gt8 %.4f\n", g_chk_name.c_str(), (long long) dst->ne[0], (long long) dst->ne[1], std::sqrt(e / n), dot / std::sqrt(aa * n + 1e-30), g_chk_ratio, g_chk_frac);
 }
