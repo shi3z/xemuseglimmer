@@ -21,3 +21,9 @@ executorch/0010    host computes per-query valid key ranges with the attention m
                    128-key alignment; GGML_SYCL_FA_SKIP{,_TILE,_MIN_KV,_ALIGN,_GLOBAL,_VERIFY}, GGML_SYCL_FA_STATS. Long prompts +20..78 %.
 0011 (executorch) logit-dump request index in the record kind bits; (ggml) dump-matmul + fake-quant diagnostics (experimental-w4a8-requant branch)
 0012 (ggml) GGML_SYCL_MKL_FA_MIN_Q (default 12): fewest query rows that take the oneMKL attention pipeline (stock 32); see docs/data/xe2_hybrid/README.md
+
+executorch/0013-probabilistic-dflash-q-rejection-sampling-CUMULATIVE.patch (branch experimental-spec-sampling)
+  Cumulative diff of speculative_executor.cpp and NativeDFlashDrafter.cpp against the executorch checkout HEAD (it therefore also contains
+  the hunks of 0002/0003/0008 for those two files; apply it INSTEAD of them, not on top). Adds DFLASH_SAMPLE_DRAFT=1 (+ DFLASH_Q_TEMP, DFLASH_SEED):
+  the drafter draws its path from the selector's 16x16 conditional scores and returns q per proposal; the verifier does min(1,p/q) acceptance
+  with residual max(p-q,0) resampling against the official-order filtered target distribution (T -> top-k -> softmax -> top-p).

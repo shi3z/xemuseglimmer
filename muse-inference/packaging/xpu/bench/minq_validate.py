@@ -22,7 +22,7 @@ def vram(pid):
 def run(ctx, mode, minq, dump):
     cmd = [R, "-backend", "native", "-backend_dir", BD, "-pte", f"{W}/model/native-int4/model.ptn", "-tokenizer", TOK, "-native_device", "sycl:1",
            "-max_session_tokens", str(MS[ctx]), "-max_new_tokens", nnew, "-temperature", "0", "-prompt", "x"]
-    if mode == "dflash": cmd += ["-dflash", "-dflash_draft", f"{W}/model/native-int4/dflash2.ptn", "-dflash_n_draft", "15"]
+    if mode == "dflash": cmd += ["-dflash", "-dflash_draft", f"{W}/model/native-int4/dflash2.ptn", "-dflash_n_draft", os.environ.get("NDRAFT", "15")]
     env = dict(os.environ, PROMPT_FILE=f"{W}/r3/inc/A{ctx}.txt", MUSE_WARMUP="1", MUSE_MAX_STEP_TOKENS="2048", SPEC_TIMING="1", LOGIT_DUMP=dump, GGML_SYCL_MKL_FA_MIN_Q=str(minq))
     p = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True); err = []
     th = threading.Thread(target=lambda: err.append(p.stderr.read())); th.start(); peak = 0

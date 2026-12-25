@@ -1,0 +1,546 @@
+diff --git a/backends/native/llm/dflash/NativeDFlashDrafter.cpp b/backends/native/llm/dflash/NativeDFlashDrafter.cpp
+index 539eb543d7..19376bcead 100644
+--- a/backends/native/llm/dflash/NativeDFlashDrafter.cpp
++++ b/backends/native/llm/dflash/NativeDFlashDrafter.cpp
+@@ -4,6 +4,10 @@
+ // This source code is licensed under the BSD-style license found in the
+ // LICENSE file in the root directory of this source tree.
+ 
++#include <random>
++#include <cmath>
++#include <cstdlib>
++#include <algorithm>
+ #include <executorch/backends/native/llm/dflash/NativeDFlashDrafter.h>
+ 
+ #include <algorithm>
+@@ -575,7 +579,66 @@ bool NativeDFlashDrafter::propose(
+       }
+       const std::vector<DFlashDraft::Proposal> drafted = s.run(call, proposals);
+       for (size_t j = 0; j < group.size(); ++j) {
+-        for (const int64_t token : drafted.at(j).greedy_path()) {
++        const DFlashDraft::Proposal& dp = drafted.at(j);
++        const auto& req = requests[group[j]];
++        // Experimental (env DFLASH_SAMPLE_DRAFT=1): for a sampled session draw
++        // the proposal path from the selector's conditional distributions and
++        // report q, so the verifier can run min(1, p/q) rejection sampling.
++        // q at step l is softmax(scores[l][pred] / (T * DFLASH_Q_TEMP)) over
++        // the top_k candidates, pred being the candidate actually drawn at
++        // step l-1 (the anchor for l = 0).
++        static const bool sample_draft = [] {
++          const char* e = std::getenv("DFLASH_SAMPLE_DRAFT");
++          return e != nullptr && std::atoi(e) != 0;
++        }();
++        if (sample_draft && req.sampling.temperature > 0.0f) {
++          static const double q_temp = [] {
++            const char* e = std::getenv("DFLASH_Q_TEMP");
++            return e != nullptr ? std::atof(e) : 1.0;
++          }();
++          static std::mt19937_64 rng{[] {
++            const char* e = std::getenv("DFLASH_SEED");
++            return e != nullptr ? std::strtoull(e, nullptr, 10)
++                                : std::random_device{}();
++          }()};
++          const double inv_t =
++              1.0 / (static_cast<double>(req.sampling.temperature) * q_temp);
++          int64_t previous = 0;
++          std::vector<double> w(static_cast<size_t>(dp.top_k));
++          for (int64_t row = 0; row < dp.length; ++row) {
++            const float* sc =
++                dp.scores.data() + (row * dp.top_k + previous) * dp.top_k;
++            const float mx = *std::max_element(sc, sc + dp.top_k);
++            double z = 0;
++            for (int64_t c = 0; c < dp.top_k; ++c) {
++              w[c] = std::exp((sc[c] - mx) * inv_t);
++              z += w[c];
++            }
++            double u = std::uniform_real_distribution<double>(0.0, z)(rng);
++            int64_t pick = dp.top_k - 1;
++            for (int64_t c = 0; c < dp.top_k; ++c) {
++              if (u < w[c]) {
++                pick = c;
++                break;
++              }
++              u -= w[c];
++            }
++            std::vector<spec::CandidateProb> qrow(
++                static_cast<size_t>(dp.top_k));
++            for (int64_t c = 0; c < dp.top_k; ++c) {
++              qrow[c] = {
++                  static_cast<batching::Token>(
++                      dp.candidate_ids[row * dp.top_k + c]),
++                  static_cast<float>(w[c] / z)};
++            }
++            out[group[j]].tokens.push_back(static_cast<batching::Token>(
++                dp.candidate_ids[row * dp.top_k + pick]));
++            out[group[j]].q.push_back(std::move(qrow));
++            previous = pick;
++          }
++          continue;
++        }
++        for (const int64_t token : dp.greedy_path()) {
+           out[group[j]].tokens.push_back(static_cast<batching::Token>(token));
+         }
+       }
+diff --git a/extension/llm/batching/speculative/speculative_executor.cpp b/extension/llm/batching/speculative/speculative_executor.cpp
+index e2be01382b..c2e0268273 100644
+--- a/extension/llm/batching/speculative/speculative_executor.cpp
++++ b/extension/llm/batching/speculative/speculative_executor.cpp
+@@ -11,12 +11,16 @@
+ // @lint-ignore-every CLANGTIDY facebook-hte-Deprecated
+ // @lint-ignore-every CLANGTIDY clang-diagnostic-deprecated-declarations
+ 
++#include <random>
+ #include <executorch/extension/llm/batching/speculative/speculative.h>
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <cinttypes>
+ #include <cstdint>
++#include <chrono>
+ #include <cstdio>
++#include <cstdlib>
+ #include <exception>
+ #include <functional>
+ #include <limits>
+@@ -67,6 +71,59 @@ std::optional<Position> advance(Position position, size_t n) {
+   return position + static_cast<Position>(n);
+ }
+ 
++// The target's sampling distribution at one row, sparse: temperature, then
++// top-k, softmax, top-p (smallest descending prefix reaching top_p, crossing
++// token included), renormalised: the order the sampler uses.
++static void filtered_probs(
++    const float* logits,
++    size_t vocab,
++    const SamplingParams& smp,
++    std::vector<std::pair<Token, double>>& out) {
++  const size_t kk = std::min<size_t>(static_cast<size_t>(smp.top_k), vocab);
++  // Top-kk by logit (min-heap on (logit, -index) for deterministic ties).
++  using E = std::pair<float, int32_t>;
++  std::vector<E> heap;
++  heap.reserve(kk + 1);
++  const auto cmp = [](const E& a, const E& b) {
++    return a.first != b.first ? a.first > b.first : a.second < b.second;
++  };
++  float floor = -INFINITY;
++  for (size_t v = 0; v < vocab; ++v) {
++    const float x = logits[v];
++    if (heap.size() == kk && x <= floor) continue;
++    heap.emplace_back(x, static_cast<int32_t>(v));
++    std::push_heap(heap.begin(), heap.end(), cmp);
++    if (heap.size() > kk) {
++      std::pop_heap(heap.begin(), heap.end(), cmp);
++      heap.pop_back();
++    }
++    if (heap.size() == kk) floor = heap.front().first;
++  }
++  std::sort(heap.begin(), heap.end(), [](const E& a, const E& b) {
++    return a.first != b.first ? a.first > b.first : a.second < b.second;
++  });
++  const double inv_t = 1.0 / std::max(1e-6f, smp.temperature);
++  const double mx = heap.front().first;
++  double z = 0;
++  std::vector<double> w(heap.size());
++  for (size_t i = 0; i < heap.size(); ++i) {
++    w[i] = std::exp((heap[i].first - mx) * inv_t);
++    z += w[i];
++  }
++  size_t cut = heap.size();
++  if (smp.top_p > 0 && smp.top_p < 1) {
++    double cum = 0;
++    for (size_t i = 0; i < heap.size(); ++i) {
++      cum += w[i];
++      if (cum >= smp.top_p * z) { cut = i + 1; break; }
++    }
++  }
++  double zz = 0;
++  for (size_t i = 0; i < cut; ++i) zz += w[i];
++  out.clear();
++  for (size_t i = 0; i < cut; ++i) out.emplace_back(static_cast<Token>(heap[i].second), w[i] / zz);
++}
++
+ // Speculative decoding over a target and a drafter. Drafts are greedy: a
+ // draft token is accepted when the target's own draw at its position equals
+ // it, which accepts it with the target's probability for it, and the first
+@@ -101,6 +158,15 @@ class SpeculativeExecutor final : public Executor {
+         ? std::min(config.n_draft, drafter_->max_draft())
+         : drafter_->max_draft();
+     n_draft_ = std::max(0, std::min(n, static_cast<int>(rows - 1)));
++    if (const char* alt = std::getenv("DFLASH_ALT")) {
++      for (const char* c = alt; *c;) {
++        char* e = nullptr;
++        const long v = std::strtol(c, &e, 10);
++        if (e == c) break;
++        if (v >= 1 && v <= n_draft_) alt_.push_back(static_cast<int>(v));
++        c = *e ? e + 1 : e;
++      }
++    }
+   }
+ 
+   bool initialize() override {
+@@ -312,7 +378,9 @@ class SpeculativeExecutor final : public Executor {
+         proposals.resize(std::min(
+             proposals.size(),
+             static_cast<size_t>(std::min(
+-                max_n, drafts_within_limit(target_->frontier(input.sid))))));
++                {max_n,
++                 drafts_within_limit(target_->frontier(input.sid)),
++                 adaptive_cap(session)}))));
+         if (!owners.empty() && rows + 1 + proposals.size() > max_rows_) {
+           *session.proposals = std::move(proposals);
+           break;
+@@ -346,11 +414,20 @@ class SpeculativeExecutor final : public Executor {
+     std::optional<Token> pending;
+     // Drafted after `pending`.
+     std::optional<std::vector<Token>> proposals;
++    // Draft distribution per proposal (rejection sampling); empty: greedy delta draft.
++    std::vector<std::vector<CandidateProb>> q;
+     SamplingParams sampling;
+     std::optional<std::uint64_t> seed;
+     Stats stats;
+     // An output since the last stats line.
+     bool generated = false;
++    // Adaptive draft length (opt-in, env DFLASH_ADAPTIVE): decayed counts of
++    // how often proposal position j was tested and accepted, and the length
++    // currently chosen. 0 = not initialised (use n_draft_).
++    double ad_test[40] = {};
++    double ad_acc[40] = {};
++    int ad_cur = 0;
++    std::uint64_t ad_cycles = 0;
+   };
+ 
+   std::optional<SessionId> publish(
+@@ -396,6 +473,89 @@ class SpeculativeExecutor final : public Executor {
+     return session.draft.has_value();
+   }
+ 
++  // Host-side timing of each verify group (env SPEC_TIMING=1, diagnostic).
++  struct PhaseTiming {
++    double verify = 0, accept = 0, on_accept = 0, propose = 0, observe = 0;
++    std::uint64_t groups = 0;
++    // hist[n][k]: verifies that proposed n tokens and accepted a prefix of k.
++    std::uint64_t hist[40][40] = {};
++    double v_first[40] = {}, v_sum[40] = {}; std::uint64_t v_cnt[40] = {};
++  };
++  using Clk = std::chrono::steady_clock;
++  static double ms_since(Clk::time_point t) {
++    return std::chrono::duration<double, std::milli>(Clk::now() - t).count();
++  }
++  const bool phase_timing_ = std::getenv("SPEC_TIMING") != nullptr;
++  PhaseTiming phase_;
++
++  // ---- Adaptive draft length (opt-in) ----------------------------------
++  // Picks the proposal count n in 1..n_draft_ that maximises expected
++  // committed tokens per second: E(n) / T(n), where
++  //   E(n) = 1 + sum_{j<=n} prod_{i<=j} q_i   (q_i = P(position i accepted |
++  //                                             positions < i accepted), from
++  //                                             decayed per-position counts)
++  //   T(n) = verify_ms(n) + draft_ms         (online EMAs of the measured
++  //                                             host-side durations)
++  // Not a bare acceptance-rate maximiser: a longer draft raises E but costs
++  // verify time, which jumps where the XMX kernel changes column tile.
++  const bool adaptive_ = std::getenv("DFLASH_ADAPTIVE") != nullptr;
++  std::vector<int> alt_; // debug: DFLASH_ALT=7,15 cycles lengths (switch cost)
++  std::uint64_t alt_i_ = 0;
++  double ema_v_[40] = {};  // measured verify ms by proposal count
++  double ema_draft_ = 0;   // measured draft (propose) ms
++  static constexpr double kDecay = 0.95;
++  static constexpr double kHyst = 1.03;
++  static constexpr double kPriorWeight = 3.0; // pseudo-counts for q_j
++
++  // Verify ms by proposal count until n has been measured online. Prior:
++  // measured on Arc Pro B60, Muse-Glimmer-1.5-30B Q4_K, verify rows = n + 1
++  // (docs/xe2.md, round 3); content-independent. Online EMAs replace it.
++  double verify_ms_for(int n) const {
++    static constexpr double kPrior[16] = {
++        0,    38.5, 40.6, 41.1, 42.5, 43.0, 46.1, 48.2,
++        49.8, 50.4, 51.0, 51.6, 52.4, 53.1, 53.8, 54.4};
++    if (n >= 1 && n < 40 && ema_v_[n] > 0) return ema_v_[n];
++    return kPrior[std::max(1, std::min(n, 15))];
++  }
++
++  int adaptive_cap(const Session& s) const {
++    return (adaptive_ && s.ad_cur > 0) ? s.ad_cur : n_draft_;
++  }
++
++  // DFLASH_ADAPT_FREEZE=K: the controller runs for the first K cycles of a session and then keeps its last choice.
++  const int freeze_after_ = [] {
++    const char* e = std::getenv("DFLASH_ADAPT_FREEZE");
++    return e ? std::atoi(e) : 0;
++  }();
++
++  void adapt_update(Session& s, size_t n, size_t k) {
++    if (!adaptive_) return;
++    if (freeze_after_ > 0 && s.ad_cycles >= static_cast<std::uint64_t>(freeze_after_)) return;
++    if (!alt_.empty()) {
++      s.ad_cur = alt_[alt_i_++ % alt_.size()];
++      return;
++    }
++    for (int j = 0; j < 40; ++j) { s.ad_test[j] *= kDecay; s.ad_acc[j] *= kDecay; }
++    for (size_t j = 1; j <= std::min(n, k + 1) && j < 40; ++j) {
++      s.ad_test[j] += 1;
++      if (j <= k) s.ad_acc[j] += 1;
++    }
++    ++s.ad_cycles;
++    const double draft = ema_draft_ > 0 ? ema_draft_ : 12.0;
++    double S = 1.0, E = 1.0, qprev = 0.6;
++    int best = 1; double best_rate = -1, cur_rate = -1;
++    const int cur = s.ad_cur > 0 ? s.ad_cur : n_draft_;
++    for (int m = 1; m <= n_draft_ && m < 40; ++m) {
++      // Untested positions inherit the previous position's rate.
++      const double q = (s.ad_acc[m] + kPriorWeight * qprev) / (s.ad_test[m] + kPriorWeight);
++      S *= q; E += S; qprev = q;
++      const double rate = E / (verify_ms_for(m) + draft);
++      if (m == cur) cur_rate = rate;
++      if (rate >= best_rate * 0.9995) { best_rate = rate; best = m; }
++    }
++    s.ad_cur = (cur_rate > 0 && best_rate < cur_rate * kHyst) ? cur : best;
++  }
++
+   void log_stats(SessionId sid, Session& session) {
+     if (!log_stats_ || !session.generated) {
+       return;
+@@ -420,6 +580,31 @@ class SpeculativeExecutor final : public Executor {
+     } else {
+       ET_LOG(Info, "%s", line);
+     }
++    if (phase_timing_ && phase_.groups > 0) {
++      char t[320];
++      std::snprintf(
++          t, sizeof(t),
++          "spec phase ms/verify: groups %" PRIu64 " verify %.3f accept+commit %.3f on_accept %.3f propose %.3f observe %.3f sum %.3f",
++          phase_.groups, phase_.verify / phase_.groups,
++          phase_.accept / phase_.groups, phase_.on_accept / phase_.groups,
++          phase_.propose / phase_.groups, phase_.observe / phase_.groups,
++          (phase_.verify + phase_.accept + phase_.on_accept + phase_.propose +
++           phase_.observe) / phase_.groups);
++      if (on_stats_) { on_stats_(t); } else { ET_LOG(Info, "%s", t); }
++      std::string h = "spec accept hist (n:k=count):";
++      for (int a = 0; a < 40; ++a) for (int b = 0; b < 40; ++b)
++        if (phase_.hist[a][b]) h += " " + std::to_string(a) + ":" + std::to_string(b) + "=" + std::to_string(phase_.hist[a][b]);
++      if (on_stats_) { on_stats_(h.c_str()); } else { ET_LOG(Info, "%s", h.c_str()); }
++      std::string f = "spec verify ms by n (first / later-mean x count):";
++      char b[64];
++      for (int a = 0; a < 40; ++a) if (phase_.v_cnt[a]) {
++        std::snprintf(b, sizeof(b), " %d:%.1f/%.1fx%llu", a, phase_.v_first[a],
++            phase_.v_cnt[a] > 1 ? phase_.v_sum[a] / (phase_.v_cnt[a] - 1) : 0.0, (unsigned long long)phase_.v_cnt[a]);
++        f += b;
++      }
++      if (on_stats_) { on_stats_(f.c_str()); } else { ET_LOG(Info, "%s", f.c_str()); }
++      phase_ = {};
++    }
+     session.stats = {};
+     session.generated = false;
+   }
+@@ -536,7 +721,8 @@ class SpeculativeExecutor final : public Executor {
+       });
+       for (size_t j = 0; j < owners.size(); ++j) {
+         if (!ok || !proposals.at(j).parents.empty() ||
+-            !proposals.at(j).q.empty()) {
++            (!proposals.at(j).q.empty() &&
++             proposals.at(j).q.size() != proposals.at(j).tokens.size())) {
+           drop(*owners.at(j));
+           continue;
+         }
+@@ -546,6 +732,7 @@ class SpeculativeExecutor final : public Executor {
+         // No proposals: the session decodes plain next and keeps its drafter.
+         if (!tokens.empty()) {
+           owners.at(j)->proposals = std::move(tokens);
++          owners.at(j)->q = std::move(proposals.at(j).q);
+         }
+       }
+     }
+@@ -751,7 +938,21 @@ class SpeculativeExecutor final : public Executor {
+      private:
+       VerifyResult& result_;
+     } release(result);
+-    if (!target_->verify(owners, result)) {
++    const auto t_v0 = Clk::now();
++    const bool verified_ok = target_->verify(owners, result);
++    const double verify_ms = ms_since(t_v0);
++    if (adaptive_ && verified_ok && owners.size() == 1) {
++      const size_t nn = owners[0].proposals.size();
++      if (nn >= 1 && nn < 40) ema_v_[nn] = 0.85 * verify_ms_for(static_cast<int>(nn)) + 0.15 * verify_ms;
++    }
++    if (phase_timing_) {
++      phase_.verify += verify_ms; ++phase_.groups;
++      if (owners.size() == 1 && owners[0].proposals.size() < 40) {
++        const size_t nn = owners[0].proposals.size();
++        if (phase_.v_cnt[nn]++ == 0) phase_.v_first[nn] = verify_ms; else phase_.v_sum[nn] += verify_ms;
++      }
++    }
++    if (!verified_ok) {
+       // A refused verify moved no frontier, so the group decodes plain.
+       return run_plain(batch, inputs, out);
+     }
+@@ -781,6 +982,7 @@ class SpeculativeExecutor final : public Executor {
+     if (result.first_row.size() != owners.size()) {
+       return false;
+     }
++    const auto t_a0 = Clk::now();
+     std::vector<std::pair<SessionId, ProposeRequest>> ahead;
+     std::vector<CommittedSpan> observed;
+     std::vector<Session*> observers;
+@@ -797,6 +999,36 @@ class SpeculativeExecutor final : public Executor {
+       // Row k predicts the token at frontier + 1 + k.
+       const auto draw = [&](size_t k) -> std::optional<Token> {
+         float* logits = result.logits.data() + (first + k) * vocab_;
++        // Diagnostic (SAMPLE_DIAG=1): the target probability of the proposed token under the session's sampling
++        // (temperature, top-k, top-p), measured before sample() may overwrite the logits.
++        if (!argmax && k < n && std::getenv("SAMPLE_DIAG") != nullptr) {
++          const auto& smp = sessions_.at(owner.sid).sampling;
++          const double inv_t = 1.0 / std::max(1e-6f, smp.temperature);
++          const float mx = *std::max_element(logits, logits + vocab_);
++          std::vector<std::pair<float, int>> top;
++          double z = 0;
++          for (size_t v = 0; v < vocab_; ++v) { z += std::exp((logits[v] - mx) * inv_t); }
++          // top-k candidates
++          const int kk = smp.top_k > 0 ? std::min<int>(smp.top_k, static_cast<int>(vocab_)) : static_cast<int>(vocab_);
++          std::vector<int> idx(vocab_);
++          std::iota(idx.begin(), idx.end(), 0);
++          std::partial_sort(idx.begin(), idx.begin() + kk, idx.end(), [&](int x, int y) { return logits[x] > logits[y]; });
++          double keep = 0; double mass = 0; size_t cut = 0;
++          for (; cut < static_cast<size_t>(kk); ++cut) {
++            const double pr = std::exp((logits[idx[cut]] - mx) * inv_t) / z;
++            mass += pr; keep = mass;
++            if (smp.top_p > 0 && smp.top_p < 1 && mass >= smp.top_p) { ++cut; break; }
++          }
++          const Token prop = owner.proposals[k];
++          double p_full = std::exp((logits[prop] - mx) * inv_t) / z, p_trunc = 0;
++          bool in_set = false; size_t rank = vocab_;
++          for (size_t i = 0; i < cut; ++i) if (idx[i] == prop) { in_set = true; rank = i; p_trunc = p_full / keep; }
++          const double top1 = (std::exp((logits[idx[0]] - mx) * inv_t) / z) / keep;
++          static struct Acc { double n = 0, sp = 0, sfull = 0, stop1 = 0, argmax_hit = 0, in_set = 0, ent = 0; ~Acc() {
++            if (n > 0) std::fprintf(stderr, "[sample_diag] tested %.0f  mean p_trunc(draft) %.4f  mean p_full(draft) %.4f  mean top1 p_trunc %.4f  draft==argmax %.4f  draft in top-k/top-p set %.4f\n",
++                n, sp / n, sfull / n, stop1 / n, argmax_hit / n, in_set / n); } } acc;
++          acc.n += 1; acc.sp += p_trunc; acc.sfull += p_full; acc.stop1 += top1; acc.argmax_hit += (rank == 0); acc.in_set += in_set;
++        }
+         if (argmax) {
+           return static_cast<Token>(
+               std::max_element(logits, logits + vocab_) - logits);
+@@ -811,9 +1043,55 @@ class SpeculativeExecutor final : public Executor {
+         return token;
+       };
+       size_t k = 0;
+-      std::optional<Token> drawn = draw(0);
+-      while (drawn && k < n && owner.proposals[k] == *drawn) {
+-        drawn = draw(++k);
++      std::optional<Token> drawn;
++      const auto& sq = sessions_.at(owner.sid).q;
++      const SamplingParams& smp_rs = sessions_.at(owner.sid).sampling;
++      if (!argmax && n > 0 && sq.size() >= n && smp_rs.top_k > 0) {
++        // Rejection sampling against the drafter's q (DFlash2 selector rows).
++        // Valid because q_l is a proper conditional distribution given the
++        // already committed prefix (the drawn predecessor equals the committed
++        // token whenever position l is tested). Accept w.p. min(1, p/q);
++        // on rejection draw from the residual max(p - q, 0) / Z.
++        std::vector<std::pair<Token, double>> p;
++        while (k < n) {
++          float* logits = result.logits.data() + (first + k) * vocab_;
++          filtered_probs(logits, vocab_, smp_rs, p);
++          const Token tok = owner.proposals[k];
++          double pv = 0, qv = 0;
++          for (const auto& e : p) if (e.first == tok) { pv = e.second; break; }
++          for (const auto& e : sq[k]) if (e.token == tok) { qv = e.prob; break; }
++          const double u = std::uniform_real_distribution<double>(0.0, 1.0)(rs_rng_);
++          if (qv > 0 && u * qv < pv) {
++            ++k;
++            continue;
++          }
++          double z = 0;
++          std::vector<double> r(p.size());
++          for (size_t i = 0; i < p.size(); ++i) {
++            double qq = 0;
++            for (const auto& e : sq[k]) if (e.token == p[i].first) { qq = e.prob; break; }
++            r[i] = std::max(p[i].second - qq, 0.0);
++            z += r[i];
++          }
++          if (z <= 0) { r.assign(p.size(), 0.0); for (size_t i = 0; i < p.size(); ++i) { r[i] = p[i].second; } z = 0; for (double x : r) z += x; }
++          double t = std::uniform_real_distribution<double>(0.0, z)(rs_rng_);
++          size_t pick = p.size() - 1;
++          for (size_t i = 0; i < p.size(); ++i) { if (t < r[i]) { pick = i; break; } t -= r[i]; }
++          drawn = p[pick].first;
++          break;
++        }
++        if (k == n) {
++          drawn = draw(n);  // bonus token: an exact draw from the target
++        }
++        if (rs_stats_) {
++          rs_tested_ += k + (k < n ? 1 : 0);
++          rs_accepted_ += k;
++        }
++      } else {
++        drawn = draw(0);
++        while (drawn && k < n && owner.proposals[k] == *drawn) {
++          drawn = draw(++k);
++        }
+       }
+       if (!drawn) {
+         return false;
+@@ -844,7 +1122,9 @@ class SpeculativeExecutor final : public Executor {
+           stats->accepted += k;
+           ++stats->verifies;
+         }
++        if (phase_timing_ && n < 40 && k < 40) { ++phase_.hist[n][k]; }
+       }
++      adapt_update(session, n, k);
+       session.pending = correction;
+       session.proposals.reset();
+       if (!refresh_draft(session)) {
+@@ -868,7 +1148,9 @@ class SpeculativeExecutor final : public Executor {
+         }
+         rows = ContextRows{result.lease.taps, first, k + 1};
+       }
+-      if (const int max_n = drafts_within_limit(target_->frontier(owner.sid));
++      if (const int max_n = std::min(
++              drafts_within_limit(target_->frontier(owner.sid)),
++              adaptive_cap(session));
+           max_n > 0) {
+         ahead.emplace_back(
+             owner.sid,
+@@ -887,6 +1169,8 @@ class SpeculativeExecutor final : public Executor {
+         drop(session);
+       }
+     }
++    if (phase_timing_) { phase_.accept += ms_since(t_a0); }
++    const auto t_o0 = Clk::now();
+     // A drafter that keeps acceptance statistics proposes on updated ones.
+     for (const auto& [session, k] : accepted) {
+       if (refresh_draft(*session) && !attempt([&, s = session, n = k] {
+@@ -896,7 +1180,15 @@ class SpeculativeExecutor final : public Executor {
+         drop(*session);
+       }
+     }
++    if (phase_timing_) { phase_.on_accept += ms_since(t_o0); }
++    const auto t_p0 = Clk::now();
+     propose(ahead);
++    {
++      const double dms = ms_since(t_p0);
++      ema_draft_ = ema_draft_ > 0 ? 0.8 * ema_draft_ + 0.2 * dms : dms;
++      if (phase_timing_) { phase_.propose += dms; }
++    }
++    const auto t_b0 = Clk::now();
+     std::vector<CommittedSpan> spans;
+     std::vector<Session*> owners_observed;
+     for (size_t j = 0; j < observed.size(); ++j) {
+@@ -910,6 +1202,7 @@ class SpeculativeExecutor final : public Executor {
+         drop(*session);
+       }
+     }
++    if (phase_timing_) { phase_.observe += ms_since(t_b0); }
+     return true;
+   }
+ 
+@@ -922,6 +1215,12 @@ class SpeculativeExecutor final : public Executor {
+   const bool log_stats_;
+   const std::function<void(const std::string&)> on_stats_;
+   const bool samples_by_position_;
++  std::mt19937_64 rs_rng_{[] {
++    const char* e = std::getenv("DFLASH_SEED");
++    return e != nullptr ? std::strtoull(e, nullptr, 10) + 1 : std::random_device{}();
++  }()};
++  const bool rs_stats_ = std::getenv("SPEC_RS_STATS") != nullptr;
++  std::uint64_t rs_tested_ = 0, rs_accepted_ = 0;
+   const size_t max_verify_rows_;
+   const size_t max_owners_;
+   const size_t max_rows_;
