@@ -248,6 +248,179 @@ static sycl::event gemm1(sycl::queue & q, const uint8_t * W, const int8_t * yq, 
         });
 }
 
+// DIRECT variant: reads the ORIGINAL ggml block_q4_K rows (144 B per super-block, row-major [row][block]) in place, no repacked copy of the weights.
+// The 16 weight rows of a tile are loaded as 16 x 128 B of qs (+16 B header), and the 32-bit words are transposed into the DPAS B-operand order
+// [k/4][row][4 B] in registers (strided region writes). Valid only for QAT g256 tensors (all sub-scales 1, equal sub-mins), checked on the host.
+template <int NB, int TR>
+static sycl::event gemm2(sycl::queue & q, const uint8_t * W, const int8_t * yq, const int8_t * ymin, const float * dy, float * out, int M, int N, int bpr) {
+    const int ntiles = M / 16 / TR, ncg = (N + 8 * NB - 1) / (8 * NB);
+    return q.parallel_for(sycl::range<1>((size_t) ntiles * ncg),
+        sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>},
+        [=](sycl::id<1> id) SYCL_ESIMD_KERNEL {
+            const int t0 = (int) (id[0] / ncg) * TR, cg = (int) (id[0] % ncg), cb0 = cg * NB;
+            constexpr int NA = TR * NB * 128;
+            simd<float, NA> oacc = 0.f;
+            for (int blk = 0; blk < bpr; ++blk) {
+                simd<int, NA> aH = 0;
+                simd<uint32_t, 128> xs[TR][4];
+                simd<float, 16> fdv[TR], fdmv[TR]; simd<uint32_t, 32> bmv[TR];
+#pragma unroll
+                for (int tr = 0; tr < TR; ++tr) {
+                    simd<uint32_t, 16> mm16;
+#pragma unroll
+                    for (int n = 0; n < 16; ++n) {
+                        const uint8_t * rb = W + ((size_t) ((t0 + tr) * 16 + n) * bpr + blk) * 144;
+                        simd<uint32_t, 4> hd = block_load<uint32_t, 4>((const uint32_t *) rb);
+                        simd<uint32_t, 32> rq = block_load<uint32_t, 32>((const uint32_t *) (rb + 16));
+#pragma unroll
+                        for (int c = 0; c < 4; ++c) xs[tr][c].template select<8, 16>(n) = rq.template select<8, 1>(c * 8);
+                        fdv[tr][n] = sycl::bit_cast<sycl::half>((uint16_t) (hd[0] & 0xFFFF));
+                        fdmv[tr][n] = sycl::bit_cast<sycl::half>((uint16_t) (hd[0] >> 16));
+                        mm16[n] = (hd[2] & 63u) * 0x01010101u;  // scales byte 4 (sub-min 0), all eight sub-mins are equal
+                    }
+                    bmv[tr].template select<16, 1>(0) = mm16; bmv[tr].template select<16, 1>(16) = mm16;
+                }
+#pragma unroll
+                for (int c = 0; c < 4; ++c)
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+                        const int j = 2 * c + h;
+                        simd<int8_t, 512> Ba[TR];
+#pragma unroll
+                        for (int tr = 0; tr < TR; ++tr) {
+                            simd<uint32_t, 128> qv = h == 0 ? (xs[tr][c] & 0x0F0F0F0Fu) : ((xs[tr][c] >> 4) & 0x0F0F0F0Fu);
+                            Ba[tr] = qv.template bit_cast_view<int8_t>();
+                        }
+#pragma unroll
+                        for (int cb = 0; cb < NB; ++cb) {
+                            simd<int8_t, 256> A = block_load<int8_t, 256>(yq + ((((size_t) (cb0 + cb) * bpr + blk) * 8 + j) * 256));
+#pragma unroll
+                            for (int tr = 0; tr < TR; ++tr) {
+                                auto ah = aH.template select<128, 1>((tr * NB + cb) * 128);
+                                ah = xmx::dpas<8, 8, int>(simd<int, 128>(ah), Ba[tr], A);
+                            }
+                        }
+                    }
+#pragma unroll
+                for (int tr = 0; tr < TR; ++tr) {
+                    simd<uint32_t, 128> bm = 0;
+                    bm.template select<32, 1>(0) = bmv[tr];
+                    simd<int8_t, 512> Bm = bm.template bit_cast_view<int8_t>();
+                    simd<float, 128> dd = fdv[tr].template replicate<8>(), dm = fdmv[tr].template replicate<8>();
+#pragma unroll
+                    for (int cb = 0; cb < NB; ++cb) {
+                        const size_t      ib = ((size_t) (cb0 + cb) * bpr + blk);
+                        simd<int8_t, 256> Ah = block_load<int8_t, 256>(ymin + ib * 512);
+                        simd<int8_t, 256> Al = block_load<int8_t, 256>(ymin + ib * 512 + 256);
+                        simd<int, 128>    mh = xmx::dpas<8, 8, int>(Bm, Ah);
+                        simd<int, 128>    ml = xmx::dpas<8, 8, int>(Bm, Al);
+                        simd<float, 8>    d8 = block_load<float, 8>(dy + ib * 8);
+                        simd<float, 128>  dyv = d8.template replicate_vs_w_hs<8, 1, 16, 0>(0);
+                        const int         o = (tr * NB + cb) * 128;
+                        simd<int, 128>    Mn = mh * 64 + ml;
+                        oacc.template select<128, 1>(o) += dyv * (dd * convert<float>(simd<int, 128>(aH.template select<128, 1>(o))) - dm * convert<float>(Mn));
+                    }
+                }
+            }
+#pragma unroll
+            for (int tr = 0; tr < TR; ++tr)
+#pragma unroll
+                for (int cb = 0; cb < NB; ++cb)
+#pragma unroll
+                    for (int m = 0; m < 8; ++m) {
+                        const int col = (cb0 + cb) * 8 + m;
+                        if (col < N) block_store<float, 16>(out + (size_t) col * M + (t0 + tr) * 16, oacc.template select<16, 1>((tr * NB + cb) * 128 + m * 16));
+                    }
+        });
+}
+
+// ---- v3: DIRECT Q4_K with swapped DPAS roles. The WEIGHTS are the A operand (8 rows x 32 k, row-major = the order of the bytes in a Q4_K block, so a row's
+// 32 qs bytes only need a nibble mask), the ACTIVATIONS are the B operand (16 columns, [k/4][col][4 B], produced by the quantiser in that order).
+// Output tile = 8 weight rows x 16 activation columns. The offset term uses the per-block activation sum (float), not DPAS.
+static void quant_act16(sycl::queue & q, const float * x, int8_t * yq, float * dy, float * ys, int N, int K) {
+    const int bpr = K / 256;
+    q.parallel_for(sycl::range<1>((size_t) N * bpr), [=](sycl::id<1> id) {
+        const int n = (int) (id[0] / bpr), b = (int) (id[0] % bpr), cb = n / 16, m = n % 16;
+        const float * p = x + (size_t) n * K + (size_t) b * 256;
+        float amax = 0.f;
+        for (int i = 0; i < 256; ++i) amax = sycl::fmax(amax, sycl::fabs(p[i]));
+        const float is = amax > 0.f ? 127.f / amax : 0.f; int tot = 0;
+        dy[((size_t) cb * bpr + b) * 16 + m] = amax / 127.f;
+        for (int j = 0; j < 8; ++j) {
+            int8_t * o = yq + (((size_t) cb * bpr + b) * 8 + j) * 512;
+            for (int kk = 0; kk < 8; ++kk) for (int t = 0; t < 4; ++t) { int v = (int) sycl::rint(p[32 * j + 4 * kk + t] * is); v = sycl::clamp(v, -127, 127); o[(kk * 16 + m) * 4 + t] = (int8_t) v; tot += v; }
+        }
+        ys[((size_t) cb * bpr + b) * 16 + m] = (float) tot;
+    }).wait();
+}
+
+template <int RG, int CB>
+static sycl::event gemm3(sycl::queue & q, const uint8_t * W, const int8_t * yq, const float * dy, const float * ys, float * out, int M, int N, int bpr) {
+    const int ntiles = M / 8 / RG, ncg = (N + 16 * CB - 1) / (16 * CB);
+    return q.parallel_for(sycl::range<1>((size_t) ntiles * ncg),
+        sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>},
+        [=](sycl::id<1> id) SYCL_ESIMD_KERNEL {
+            const int t0 = (int) (id[0] / ncg) * RG, cg = (int) (id[0] % ncg), cb0 = cg * CB;
+            simd<float, RG * CB * 128> oacc = 0.f;
+            for (int blk = 0; blk < bpr; ++blk) {
+                simd<uint32_t, 256> rqa[RG]; simd<float, 8> ddv[RG], dmv[RG];
+#pragma unroll
+                for (int rg = 0; rg < RG; ++rg)
+#pragma unroll
+                    for (int n = 0; n < 8; ++n) {
+                        const uint8_t * rb = W + ((size_t) ((t0 + rg) * 8 + n) * bpr + blk) * 144;
+                        simd<uint32_t, 4> hd = block_load<uint32_t, 4>((const uint32_t *) rb);
+                        rqa[rg].template select<32, 1>(n * 32) = block_load<uint32_t, 32>((const uint32_t *) (rb + 16));
+                        const float d  = (float) sycl::bit_cast<sycl::half>((uint16_t) (hd[0] & 0xFFFF));
+                        const float dm = (float) sycl::bit_cast<sycl::half>((uint16_t) (hd[0] >> 16));
+                        ddv[rg][n] = d; dmv[rg][n] = dm * (float) (hd[2] & 63u);  // scales byte 4 = sub-min 0 (all eight equal)
+                    }
+                simd<int, 128> aH[RG * CB];
+#pragma unroll
+                for (int i = 0; i < RG * CB; ++i) aH[i] = 0;
+#pragma unroll
+                for (int c = 0; c < 4; ++c)
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+                        const int j = 2 * c + h;
+                        simd<int8_t, 256> A[RG];
+#pragma unroll
+                        for (int rg = 0; rg < RG; ++rg) {
+                            simd<uint32_t, 64> v = rqa[rg].template bit_cast_view<uint32_t, 8, 32>().template select<8, 1, 8, 1>(0, c * 8);
+                            simd<uint32_t, 64> w = h == 0 ? (v & 0x0F0F0F0Fu) : ((v >> 4) & 0x0F0F0F0Fu);
+                            A[rg] = w.template bit_cast_view<int8_t>();
+                        }
+#pragma unroll
+                        for (int cb = 0; cb < CB; ++cb) {
+                            simd<int8_t, 512> B = block_load<int8_t, 512>(yq + (((size_t) (cb0 + cb) * bpr + blk) * 8 + j) * 512);
+#pragma unroll
+                            for (int rg = 0; rg < RG; ++rg) aH[rg * CB + cb] = xmx::dpas<8, 8, int>(aH[rg * CB + cb], B, A[rg]);
+                        }
+                    }
+#pragma unroll
+                for (int cb = 0; cb < CB; ++cb) {
+                    const size_t ib = (size_t) (cb0 + cb) * bpr + blk;
+                    simd<float, 16> dyc = block_load<float, 16>(dy + ib * 16), ysc = block_load<float, 16>(ys + ib * 16);
+                    simd<float, 128> dyv = dyc.template replicate<8>(), ysv = ysc.template replicate<8>();
+#pragma unroll
+                    for (int rg = 0; rg < RG; ++rg) {
+                        simd<float, 128> ddr = ddv[rg].template replicate_vs_w_hs<8, 1, 16, 0>(0), dmr = dmv[rg].template replicate_vs_w_hs<8, 1, 16, 0>(0);
+                        oacc.template select<128, 1>((rg * CB + cb) * 128) += dyv * (ddr * convert<float>(aH[rg * CB + cb]) - dmr * ysv);
+                    }
+                }
+            }
+#pragma unroll
+            for (int rg = 0; rg < RG; ++rg)
+#pragma unroll
+                for (int cb = 0; cb < CB; ++cb)
+#pragma unroll
+                    for (int m = 0; m < 16; ++m) {
+                        const int col = (cb0 + cb) * 16 + m;
+                        if (col < N) block_store<float, 8>(out + (size_t) col * M + (t0 + rg) * 8, oacc.template select<8, 16>((rg * CB + cb) * 128 + m));
+                    }
+        });
+}
+
 // ---- CPU references on `rows` sampled rows
 struct Ref { std::vector<double> fp32, deqact, intsch; };
 static Ref cpu_ref(const std::vector<uint8_t> & wq, const std::vector<float> & x, const std::vector<int8_t> & yi, const std::vector<float> & dyc,
@@ -281,7 +454,7 @@ static Ref cpu_ref(const std::vector<uint8_t> & wq, const std::vector<float> & x
 
 int main(int argc, char ** argv) {
     if (argc < 6) { fprintf(stderr, "usage: %s <gpu> <K> <M> <N,N,..> <NB> [reps] [check rows]\n", argv[0]); return 1; }
-    const bool ONEP = getenv("W4A8_ONEPLANE") != nullptr, G256 = ONEP || getenv("W4A8_G256") != nullptr;
+    const bool DIRECT = getenv("W4A8_DIRECT") != nullptr, V3 = getenv("W4A8_V3") != nullptr, ONEP = getenv("W4A8_ONEPLANE") != nullptr || DIRECT || V3, G256 = ONEP || getenv("W4A8_G256") != nullptr;
     const int gpu = atoi(argv[1]), K = atoi(argv[2]), M = atoi(argv[3]), NBv = atoi(argv[5]), TRv = getenv("W4A8_TR") ? atoi(getenv("W4A8_TR")) : 1, reps = argc > 6 ? atoi(argv[6]) : 10, nchk = argc > 7 ? atoi(argv[7]) : 32;
     std::vector<int> Ns; for (char * p = strtok(argv[4], ","); p; p = strtok(nullptr, ",")) Ns.push_back(atoi(p));
     const int bpr = K / 256, maxN = *std::max_element(Ns.begin(), Ns.end());
@@ -309,6 +482,7 @@ int main(int argc, char ** argv) {
     std::vector<float> xf((size_t) maxN * K); for (auto & v : xf) v = nd(rng) * 20.f; for (int n = 0; n < maxN; ++n) for (int k = 0; k < K; k += 997) xf[(size_t) n * K + k] *= 12.f;
 
     auto * dW = sycl::malloc_device<uint8_t>(rp.size(), q); q.memcpy(dW, rp.data(), rp.size()).wait();
+    auto * dWraw = sycl::malloc_device<uint8_t>(wq.size(), q); q.memcpy(dWraw, wq.data(), wq.size()).wait();
     const int CHreq = getenv("W4A8_COLS_PER_LAUNCH") ? atoi(getenv("W4A8_COLS_PER_LAUNCH")) : 512; const int CH = std::max(8 * NBv, CHreq / (8 * NBv) * (8 * NBv));  // launch width: multiple of the column group
     const int NP = (maxN + CH - 1) / CH * CH;
     auto * dX = sycl::malloc_device<float>((size_t) NP * K, q); q.memset(dX, 0, (size_t) NP * K * 4); q.memcpy(dX, xf.data(), xf.size() * 4).wait();
@@ -316,27 +490,47 @@ int main(int argc, char ** argv) {
     auto * dDy = sycl::malloc_device<float>((size_t) NP / 8 * bpr * 8, q); auto * dO = sycl::malloc_device<float>((size_t) NP * M, q);
     q.memset(dYq, 0, (size_t) NP / 8 * bpr * 8 * 256); q.memset(dYm, 0, (size_t) NP / 8 * bpr * 512); q.memset(dDy, 0, (size_t) NP / 8 * bpr * 8 * 4).wait();
 
+    auto * dYq3 = sycl::malloc_device<int8_t>((size_t) (NP / 16 + 1) * bpr * 8 * 512, q); auto * dDy3 = sycl::malloc_device<float>((size_t) (NP / 16 + 1) * bpr * 16, q); auto * dYs3 = sycl::malloc_device<float>((size_t) (NP / 16 + 1) * bpr * 16, q);
+    q.memset(dYq3, 0, (size_t) (NP / 16 + 1) * bpr * 8 * 512); q.memset(dDy3, 0, (size_t) (NP / 16 + 1) * bpr * 64); q.memset(dYs3, 0, (size_t) (NP / 16 + 1) * bpr * 64).wait();
+    const int RGv = getenv("W4A8_RG") ? atoi(getenv("W4A8_RG")) : 2, CBv = getenv("W4A8_CB") ? atoi(getenv("W4A8_CB")) : 2;
     for (int N : Ns) {
+        auto run3 = [&](bool with_quant) {
+            if (with_quant) quant_act16(q, dX, dYq3, dDy3, dYs3, N, K);
+            const int CH3 = std::max(16 * CBv, CHreq / (16 * CBv) * (16 * CBv));
+            for (int c0 = 0; c0 < N; c0 += CH3) {
+                const int nn = std::min(CH3, N - c0), cbo = c0 / 16;
+                const int8_t * yq_ = dYq3 + (size_t) cbo * bpr * 8 * 512; const float * dy_ = dDy3 + (size_t) cbo * bpr * 16, * ys_ = dYs3 + (size_t) cbo * bpr * 16; float * o_ = dO + (size_t) c0 * M;
+#define G3(R, C) if (RGv == R && CBv == C) gemm3<R, C>(q, dWraw, yq_, dy_, ys_, o_, M, nn, bpr).wait(); else
+                G3(1, 1) G3(1, 2) G3(1, 4) G3(2, 1) G3(2, 2) G3(2, 4) G3(4, 1) G3(4, 2) G3(3, 2)
+                { fprintf(stderr, "unsupported RG/CB\n"); exit(4); }
+#undef G3
+            }
+        };
         auto run = [&](bool with_quant) {
             if (with_quant) quant_act(q, dX, dYq, dYm, dDy, N, K);
             for (int c0 = 0; c0 < N; c0 += CH) {
                 const int nn = std::min(CH, N - c0), cbo = c0 / 8;
                 const int8_t * yq_ = dYq + (size_t) cbo * bpr * 8 * 256, * ym_ = dYm + (size_t) cbo * bpr * 512; const float * dy_ = dDy + (size_t) cbo * bpr * 8; float * o_ = dO + (size_t) c0 * M;
-#define G(NBX, TRX) if (NBv == NBX && TRv == TRX) { if (ONEP) gemm1<NBX, TRX>(q, dW, yq_, ym_, dy_, o_, M, nn, bpr).wait(); else gemm<NBX, TRX>(q, dW, yq_, ym_, dy_, o_, M, nn, bpr).wait(); } else
+#define G(NBX, TRX) if (NBv == NBX && TRv == TRX) { if (DIRECT) gemm2<NBX, TRX>(q, dWraw, yq_, ym_, dy_, o_, M, nn, bpr).wait(); else if (ONEP) gemm1<NBX, TRX>(q, dW, yq_, ym_, dy_, o_, M, nn, bpr).wait(); else gemm<NBX, TRX>(q, dW, yq_, ym_, dy_, o_, M, nn, bpr).wait(); } else
                 G(1, 1) G(2, 1) G(4, 1) G(1, 2) G(2, 2) G(3, 2) G(4, 2) G(1, 3) G(2, 3) G(1, 4) G(2, 4)
                 { fprintf(stderr, "unsupported NB/TR\n"); exit(4); }
 #undef G
             }
         };
-        run(true); run(true);
-        auto med = [&](bool wq_) { std::vector<double> t; for (int i = 0; i < reps; ++i) { auto a = std::chrono::steady_clock::now(); run(wq_); t.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count()); } std::sort(t.begin(), t.end()); return t[t.size() / 2]; };
+        if (V3) { run3(true); run3(true); } else { run(true); run(true); }
+        auto med = [&](bool wq_) { if (V3) { std::vector<double> t; for (int i = 0; i < reps; ++i) { auto a = std::chrono::steady_clock::now(); run3(wq_); t.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count()); } std::sort(t.begin(), t.end()); return t[t.size() / 2]; } std::vector<double> t; for (int i = 0; i < reps; ++i) { auto a = std::chrono::steady_clock::now(); run(wq_); t.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count()); } std::sort(t.begin(), t.end()); return t[t.size() / 2]; };
         const double t_total = med(true);
-        const double t_q = [&] { std::vector<double> t; for (int i = 0; i < reps; ++i) { auto a = std::chrono::steady_clock::now(); quant_act(q, dX, dYq, dYm, dDy, N, K); t.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count()); } std::sort(t.begin(), t.end()); return t[t.size() / 2]; }();
-        quant_act(q, dX, dYq, dYm, dDy, N, K);
+        const double t_q = [&] { std::vector<double> t; for (int i = 0; i < reps; ++i) { auto a = std::chrono::steady_clock::now(); if (V3) quant_act16(q, dX, dYq3, dDy3, dYs3, N, K); else quant_act(q, dX, dYq, dYm, dDy, N, K); t.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count()); } std::sort(t.begin(), t.end()); return t[t.size() / 2]; }();
+        if (V3) quant_act16(q, dX, dYq3, dDy3, dYs3, N, K); else quant_act(q, dX, dYq, dYm, dDy, N, K);
         const double t_g = med(false);
         // correctness
         std::vector<float> o((size_t) N * M); q.memcpy(o.data(), dO, o.size() * 4).wait();
         std::vector<int8_t> yq((size_t) N * K); std::vector<float> dyc((size_t) N * bpr);
+        if (V3) { std::vector<int8_t> hy((size_t) (NP / 16 + 1) * bpr * 8 * 512); std::vector<float> hd((size_t) (NP / 16 + 1) * bpr * 16);
+          q.memcpy(hy.data(), dYq3, hy.size()).wait(); q.memcpy(hd.data(), dDy3, hd.size() * 4).wait();
+          for (int n = 0; n < N; ++n) for (int b = 0; b < bpr; ++b) { dyc[(size_t) n * bpr + b] = hd[((size_t) (n / 16) * bpr + b) * 16 + n % 16];
+              for (int j = 0; j < 8; ++j) for (int kk = 0; kk < 8; ++kk) for (int t = 0; t < 4; ++t) yq[(size_t) n * K + b * 256 + 32 * j + 4 * kk + t] = hy[(((size_t) (n / 16) * bpr + b) * 8 + j) * 512 + (kk * 16 + n % 16) * 4 + t]; } }
+        else
         { std::vector<int8_t> hy((size_t) NP / 8 * bpr * 8 * 256), hm; std::vector<float> hd((size_t) NP / 8 * bpr * 8);
           q.memcpy(hy.data(), dYq, hy.size()).wait(); q.memcpy(hd.data(), dDy, hd.size() * 4).wait();
           for (int n = 0; n < N; ++n) for (int b = 0; b < bpr; ++b) { dyc[(size_t) n * bpr + b] = hd[((size_t) (n / 8) * bpr + b) * 8 + n % 8]; for (int j = 0; j < 8; ++j) memcpy(&yq[(size_t) n * K + b * 256 + 32 * j], &hy[((((size_t) (n / 8) * bpr + b) * 8 + j) * 8 + n % 8) * 32], 32); } }

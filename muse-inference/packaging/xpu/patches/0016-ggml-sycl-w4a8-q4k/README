@@ -1,0 +1,10 @@
+Opt-in W4A8 integer-DPAS matmul reading the reordered Q4_K weights in place (new files w4a8-q4k.{cpp,hpp}, copy them to ggml/src/ggml-sycl/; CMake globs *.cpp).
+Four small hooks in ggml/src/ggml-sycl/ggml-sycl.cpp:
+ 1. #include "ggml-sycl/w4a8-q4k.hpp" after the add-id.hpp include.
+ 2. in the reorder dispatch, case GGML_TYPE_Q4_K (dense): after reorder_qw_q4_k succeeds call ggml_sycl_w4a8_register_q4k(data_device, size / sizeof(block_q4_K), stream)
+    (scans every super-block once and records eligibility: all eight sub-scales == 1 and equal sub-mins).
+ 3. in ggml_sycl_mul_mat_impl, before "// check data types and tensor shapes for custom matrix multiplication kernels:" add
+        if (!split && ggml_sycl_w4a8_q4k_try(ctx, src0, src1, dst)) return;
+ 4. in ggml_sycl_mul_mat (wrapper) after ggml_sycl_mul_mat_impl(...): if (getenv("GGML_SYCL_W4A8_CHECK")) ggml_sycl_w4a8_check_compare(ctx.stream(), dst);   (debug only)
+Env: GGML_SYCL_W4A8=1 enables; _MIN_N (48) / _MAX_N (384) column range; _MIN_M/_MAX_M/_MIN_K/_MAX_K shape filters; _GROUPS (1|2|4|8 activation scale groups per 256, 1 is the only fast one);
+GGML_SYCL_W4A8_TIME / _CHECK debug. Default OFF. Applies to the model of this repo only because it needs QAT g256 weights (checked per tensor, otherwise the normal path runs).
