@@ -41,3 +41,14 @@ Statistic: TV distance of the first-K-characters outcome vs the stock plain arm,
 | W4A8 gate/up + probabilistic draft (rs) vs stock plain | 0.036 / 0.030 | 0.086 / 0.044 |
 | stock rs (W4A8 off) vs stock plain | 0.023 / 0.20 | 0.063 / 0.46 |
 Note: with W4A8 gate/up ON the probabilistic-draft arm deviates marginally on this prompt (perm p 0.03 / 0.04 against stock plain; against the W4A8-on plain arm p<0.001 at K=11 and 0.021 at K=14, ~16 % vs ~14 % of "." / "," continuations), while the same probabilistic draft with W4A8 OFF matches (p 0.20 / 0.46) and the greedy-draft arm matches with W4A8 on. W4A8 only touches prefill here (verify batches have N<16 and use the stock kernel in this test), so the plain and rs arms share the same prefill; a real interaction is therefore not expected, and 3 tests of a handful at p~0.03 is consistent with chance, and the 2000-sample rerun resolved it: **W4A8 gate/up ON, plain vs probabilistic draft, 2000 samples each, new seed: chi-square p=0.30 (K=11, TV 0.018) and p=0.89 (K=14, TV 0.035)** - no deviation (`dist_w4a8_gu_2000/`; the permutation p printed for that directory is meaningless because it had no plain2 null arm). Non-rejection elsewhere is not proof of exactness.
+
+## 16K / 32K contexts, probabilistic DFlash ON (official sampling), prefix cache hit, 2 reps (`incremental_prefill_16k_32k_dflash.jsonl`)
+| context + new tokens | stock prefill ms (rep1, rep2) | W4A8 gate/up ms | speed-up (rep-2 values) |
+|---|---|---|---|
+| 16K + 65 | 214, 212 | 194, 190 | 1.12x |
+| 16K + 258 | 654, 631 | 566, 533 | 1.18x |
+| 16K + 1024 | 2808, 1867 (rep 1 includes first-use cost) | 2620, 1688 | 1.11x |
+| 32K + 65 | 251, 244 | 228, 223 | 1.09x |
+| 32K + 256 | 770, 730 | 677, 631 | 1.16x |
+| 32K + 1024 | 2398, 2258 | 2190, 2064 | 1.09x |
+Decode (DFlash) tok/s is unchanged by W4A8 (it only handles batches of 48-640 columns): 16K ~25-38, 32K ~17-24 tok/s on this text (a random-text corpus, not code; the numbers vary with the sampled output, 2 requests per cell, so no decode claim is made). Peak VRAM, p95 TTFT, task success rate and 60K contexts are not measured in this round.

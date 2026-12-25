@@ -15,15 +15,15 @@ for rep in range(reps):
         off = 1000 + (rep * len(ns) + ns.index(n)) * 6000; piece = pool[off:off + int(n * CPT)]
         f = f"{d}/r{rep}_n{n}.txt"; open(f, "w").write(basetxt + "\n" + piece); files.append(f); meta.append((rep, n))
 first = f"{d}/base.txt"; open(first, "w").write(basetxt)
-env = dict(os.environ, PROMPT_FILE=first, MUSE_WARMUP="1", MUSE_PROMPT_LIST=":".join(files), MUSE_LIST_PRINT="1", DFLASH_SAMPLE_DRAFT="0"); env.update(extra)
-cmd = [R, "-backend", "native", "-backend_dir", BD, "-pte", f"{W}/model/native-int4/model.ptn", "-tokenizer", TOK, "-native_device", "sycl:1", "-max_session_tokens", "12288",
-       "-max_new_tokens", "24", "-temperature", "1.0", "-top_p", "0.95", "-top_k", "64", "-prefix_cache_entries", "3", "-prefix_checkpoint_prompt_end", "every", "-prefix_capture_slots", "2", "-prompt", "x"]
+env = dict(os.environ, PROMPT_FILE=first, MUSE_WARMUP="1", MUSE_PROMPT_LIST=":".join(files), MUSE_LIST_PRINT="1", DFLASH_SAMPLE_DRAFT="1" if "DFLASH" in extra.get("ARMTYPE", "") else "0"); env.update({k: v for k, v in extra.items() if k not in ("SESS", "ARMTYPE", "NEW")})
+cmd = [R, "-backend", "native", "-backend_dir", BD, "-pte", f"{W}/model/native-int4/model.ptn", "-tokenizer", TOK, "-native_device", "sycl:1", "-max_session_tokens", extra.get("SESS", "12288"),
+       "-max_new_tokens", extra.get("NEW", "24"), "-temperature", "1.0", "-top_p", "0.95", "-top_k", "64", "-prefix_cache_entries", "3", "-prefix_checkpoint_prompt_end", "every", "-prefix_capture_slots", "2", "-prompt", "x"]
 if "DFLASH" in extra.get("ARMTYPE", ""): cmd += ["-dflash", "-dflash_draft", f"{W}/model/native-int4/dflash2.ptn", "-dflash_n_draft", "7", "-dflash_stats"]
 p = subprocess.run(cmd, env=env, capture_output=True, text=True); err = p.stderr
-lst = re.findall(r"\[list (\d+)\] prompt_tokens=(\d+) prefill_ms=([\d.]+) completion_tokens=(\d+)", err)
+lst = re.findall(r"\[list (\d+)\] prompt_tokens=(\d+) prefill_ms=([\d.]+) completion_tokens=(\d+)(?: decode_ms=([\d.]+))?", err)
 hit = re.findall(r"prefix[^\n]*(?:hit|restored|reused)[^\n]*", err)
 with open(out, "a") as f:
-    for (k, pt, ms, ct), (rep, n) in zip(lst, meta):
-        f.write(json.dumps(dict(arm=arm, rep=rep, n_req=n, idx=int(k), prompt_tokens=int(pt), prefill_ms=float(ms), completion_tokens=int(ct))) + "\n")
+    for (k, pt, ms, ct, dm), (rep, n) in zip(lst, meta):
+        f.write(json.dumps(dict(arm=arm, rep=rep, n_req=n, idx=int(k), prompt_tokens=int(pt), prefill_ms=float(ms), completion_tokens=int(ct), decode_ms=float(dm or 0))) + "\n")
 if not lst: print(err[-700:])
 print(arm, "requests", len(lst), "of", len(files), "| cache lines:", hit[:2])
