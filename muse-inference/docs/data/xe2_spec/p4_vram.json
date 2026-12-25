@@ -1,0 +1,7 @@
+{"note": "peak device memory (drm fdinfo, GiB). plain/old DFlash numbers: p1_minq_nd7.jsonl, p1_plain_32k_60k.jsonl (stock KV growth = power-of-two doubling). new: p1_long_context_sampled.jsonl (1.25x growth + host-staged growth; 60k with MUSE_MAX_STEP_TOKENS=512).",
+ "ctx_tokens": [8000, 16000, 30000, 32000, 60000],
+ "plain_old": [16.68, 18.61, 18.61, 21.17, 21.17],
+ "dflash_old": [19.99, 22.13, 22.13, null, null],
+ "dflash_new": [19.99, 21.15, 22.51, 22.51, 23.25],
+ "kv_rows_old_vs_new": {"32864_tokens": {"old_rows": 65536, "old_kv_GiB": 3.25, "new_rows": 35840, "new_kv_GiB": 1.78}},
+ "device_GiB": 24.0}

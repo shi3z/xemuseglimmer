@@ -64,3 +64,46 @@ def gvp_fig():
     ax[1].set_title(f"pooled over {p['prompts']} held-out prompts x5 seeds:\nspeedup x{p['speedup']:.2f} (95% CI {p['speedup_ci95'][0]:.2f}-{p['speedup_ci95'][1]:.2f}), tokens/verify x{p['tok_per_verify_ratio']:.2f}")
     save(fig, "greedy_vs_probabilistic_dflash")
 gvp_fig()
+
+def draft_fig():
+    f = f"{D}/p5_draft_latency.json"
+    if not os.path.exists(f): return
+    j = json.load(open(f)); fig, ax = plt.subplots(1, 2, figsize=(12, 4.6), gridspec_kw={"width_ratios": [1.1, 1]})
+    cats = [("weights_gemm", "weight GEMM/GEMV (memory-bound)", "#1f77b4"), ("selector_sgemm", "candidate-selector sgemm", "#9467bd"), ("attention", "attention", "#d62728"), ("elementwise_other", "elementwise / top-k / misc", "#7f7f7f"), ("idle_in_span", "device idle inside the burst", "#dddddd")]
+    names = list(j["configs"]); bot = [0, 0]
+    for key, lab, col in cats:
+        v = [j["configs"][n][key] for n in names]; ax[0].bar(range(2), v, 0.5, bottom=bot, color=col, label=lab); bot = [b + x for b, x in zip(bot, v)]
+    for i, n in enumerate(names): ax[0].plot([i - 0.3, i + 0.3], [j["configs"][n]["propose_host_ms"]] * 2, "k-", lw=2); ax[0].text(i + 0.32, j["configs"][n]["propose_host_ms"], f"host propose {j['configs'][n]['propose_host_ms']} ms", va="center", fontsize=8)
+    ax[0].set_xticks(range(2)); ax[0].set_xticklabels(["MKL attention\n(stock dispatch)", "TILE attention for GQA<8\n(adopted, -2.2 ms)"]); ax[0].set_ylabel("draft (propose) device time per cycle [ms]"); ax[0].set_ylim(0, 19); ax[0].legend(fontsize=7, loc="upper center", ncol=2); ax[0].set_title("Draft latency breakdown (2k context, unitrace)"); ax[0].set_xlim(-0.6, 2.1)
+    c = j["propose_ms_by_context"]; ax[1].plot(c["ctx_tokens"], c["mkl"], "o-", color="#d62728", label="MKL attention (stock dispatch)")
+    ax[1].plot([x for x, y in zip(c["ctx_tokens"], c["tile_lowgqa"]) if y], [y for y in c["tile_lowgqa"] if y], "s-", color="#2ca02c", label="TILE attention for GQA<8")
+    ax[1].axhline(10, color="k", ls=":", lw=1); ax[1].text(c["ctx_tokens"][-1], 10.4, "10 ms goal", ha="right", fontsize=8); ax[1].set_xlabel("context length [tokens]"); ax[1].set_ylabel("host-measured propose time [ms]"); ax[1].set_title("Draft latency grows with context\n(draft attention over the full draft KV)"); ax[1].legend(fontsize=8); ax[1].set_ylim(0, 50)
+    save(fig, "draft_latency_breakdown")
+draft_fig()
+
+def lc_figs():
+    f = f"{D}/p1_long_context_sampled.jsonl"; v = f"{D}/p4_vram.json"
+    if not os.path.exists(f): return
+    import statistics as st
+    R = {}
+    for l in open(f):
+        r = json.loads(l)
+        if "tok_s" in r: R.setdefault((r["ctx"], r["mode"]), []).append(r)
+    ctxs = ["8k", "16k", "30k", "32k", "60k"]; xs = {"8k": 8, "16k": 16, "30k": 30, "32k": 32, "60k": 60}; plain = {"8k": 22.1, "16k": 20.0, "30k": 17.4, "32k": 17.0, "60k": 13.5}
+    fig, ax = plt.subplots(1, 2, figsize=(11.5, 4.3))
+    ax[0].plot([xs[c] for c in ctxs], [plain[c] for c in ctxs], "k^--", label="plain decode (no speculation)")
+    for mode, col, lab in (("delta", "#7f7f7f", "DFlash, greedy draft"), ("rs", "#1f77b4", "DFlash, probabilistic draft")):
+        med = [st.median(x["tok_s"] for x in R[(c, mode)]) for c in ctxs]; lo = [min(x["tok_s"] for x in R[(c, mode)]) for c in ctxs]; hi = [max(x["tok_s"] for x in R[(c, mode)]) for c in ctxs]
+        ax[0].errorbar([xs[c] for c in ctxs], med, yerr=[[m - l for m, l in zip(med, lo)], [h - m for m, h in zip(med, hi)]], fmt="o-", color=col, capsize=3, label=lab)
+    ax[0].set_xlabel("context length [k tokens]"); ax[0].set_ylabel("decode tok/s (median, min-max of 3/3/3/2/1 runs)"); ax[0].legend(fontsize=8); ax[0].set_title("Long-context DFlash decode, official sampling (n_draft=7)")
+    for mode, col in (("delta", "#7f7f7f"), ("rs", "#1f77b4")):
+        ax[1].plot([xs[c] for c in ctxs], [st.mean(x["tok_per_verify"] for x in R[(c, mode)]) for c in ctxs], "o-", color=col, label=("greedy draft" if mode == "delta" else "probabilistic draft"))
+    ax[1].set_xlabel("context length [k tokens]"); ax[1].set_ylabel("committed tokens per verification"); ax[1].set_title("Acceptance (A* long-document prompts: low-predictability text)"); ax[1].legend(fontsize=8); ax[1].set_ylim(0, 4)
+    save(fig, "long_context_dflash_performance")
+    if os.path.exists(v):
+        j = json.load(open(v)); fig, ax = plt.subplots(figsize=(7.2, 4.4)); x = [c / 1000 for c in j["ctx_tokens"]]
+        ax.plot(x, j["plain_old"], "k^--", label="plain decode"); ax.plot([a for a, b in zip(x, j["dflash_old"]) if b], [b for b in j["dflash_old"] if b], "s--", color="#d62728", label="DFlash, before (KV doubling): fails > ~30k")
+        ax.plot(x, j["dflash_new"], "o-", color="#2ca02c", label="DFlash, after (1.25x growth + host-staged growth)"); ax.axhline(j["device_GiB"], color="k", lw=1); ax.text(8, j["device_GiB"] + 0.1, "24 GiB device", fontsize=8)
+        ax.scatter([32, 60], [24.0, 24.0], marker="x", color="#d62728", zorder=5); ax.text(33, 24.35, "out of memory (before)", color="#d62728", fontsize=8)
+        ax.set_xlabel("context length [k tokens]"); ax.set_ylabel("peak VRAM [GiB]"); ax.set_ylim(15, 25.5); ax.set_title("VRAM usage vs context length (60k: prefill chunk 512)"); ax.legend(fontsize=8, loc="lower right"); save(fig, "vram_usage_vs_context_length")
+lc_figs()

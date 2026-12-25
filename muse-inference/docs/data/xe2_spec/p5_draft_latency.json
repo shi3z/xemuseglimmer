@@ -1,0 +1,6 @@
+{"note": "unitrace --chrome-device-logging, prose0 (1750-token prompt), n_draft 7, official sampling, last 8 decode cycles; propose_host_ms from SPEC_TIMING (host-measured, includes launch+sync). Device idle = span - busy.",
+ "configs": {
+  "MKL attention (stock dispatch, 16-row draft block)": {"weights_gemm": 5.984, "selector_sgemm": 1.010, "attention": 2.766, "elementwise_other": 1.540, "idle_in_span": 1.92, "span": 13.22, "propose_host_ms": 13.3},
+  "TILE attention for GQA<8 (adopted)":               {"weights_gemm": 6.037, "selector_sgemm": 1.026, "attention": 0.920, "elementwise_other": 1.540, "idle_in_span": 0.65, "span": 10.17, "propose_host_ms": 11.3}},
+ "propose_ms_by_context": {"ctx_tokens": [2000, 8000, 16000, 30000, 60000], "mkl": [13.6, 15.7, 21.4, 28.3, 44.9], "tile_lowgqa": [11.3, 14.3, 17.2, 23.1, null]},
+ "verify_span_ms_2k": 47.6, "cycle_wall_ms_2k": {"mkl": 75.64, "tile": 70.81}, "device_idle_percent_2k": {"mkl": 22.9, "tile": 20.0}}

@@ -27,3 +27,11 @@ executorch/0013-probabilistic-dflash-q-rejection-sampling-CUMULATIVE.patch (bran
   the hunks of 0002/0003/0008 for those two files; apply it INSTEAD of them, not on top). Adds DFLASH_SAMPLE_DRAFT=1 (+ DFLASH_Q_TEMP, DFLASH_SEED):
   the drafter draws its path from the selector's 16x16 conditional scores and returns q per proposal; the verifier does min(1,p/q) acceptance
   with residual max(p-q,0) resampling against the official-order filtered target distribution (T -> top-k -> softmax -> top-p).
+
+0015-ggml-sycl-fattn-CUMULATIVE-lowgqa-tile-for-draft.patch (branch experimental-spec-sampling)
+  Cumulative diff of ggml-sycl/fattn.cpp against the llama.cpp submodule HEAD (apply INSTEAD of 0012): the 0012 MIN_Q knob (default 12),
+  the experimental dynamic threshold (off, rejected) and the new GGML_SYCL_MKL_FA_LOWGQA_MIN_Q (default 64): for gqa_ratio < 8 (the DFlash2 draft is GQA 4, the target GQA 16)
+  the oneMKL pipeline is used only from 64 query rows, so the draft's 16-row blocks take the single-launch TILE kernel. Draft propose -2.2 ms at 2k, -5.6 ms at 30k.
+executorch/0014-ggml-kv-pool-growth-1.25x-and-host-staged-growth.patch
+  GgmlKvPool::reserve: grows 1.25x (rounded to 1024 rows) beyond 8192 rows instead of doubling (KV_GROWTH=pow2 restores doubling); when the old+new storage do not fit
+  together it stages the old rows through host memory, frees the old storage and then allocates the new one. KV_TRACE=1 prints each reserve. Bit-identical logits at 16k.

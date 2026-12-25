@@ -1,0 +1,35 @@
+diff --git a/ggml/src/ggml-sycl/fattn.cpp b/ggml/src/ggml-sycl/fattn.cpp
+index d37e99d..5ebbd56 100644
+--- a/ggml/src/ggml-sycl/fattn.cpp
++++ b/ggml/src/ggml-sycl/fattn.cpp
+@@ -1,3 +1,4 @@
++#include <algorithm>
+ //
+ // MIT license
+ // Copyright (C) 2025 Intel Corporation
+@@ -148,6 +149,16 @@ static best_fattn_kernel ggml_sycl_get_best_fattn_kernel(const int device, const
+     // Set GGML_SYCL_ENABLE_MKL_FA=0 to force TILE/VEC path for A/B testing.
+     // Example: GGML_SYCL_ENABLE_MKL_FA=0 llama-cli -m model.gguf -fa -ngl 99 ...
+     // Note: MKL GEMM calls are incompatible with SYCL graph capture replay.
++    // GGML_SYCL_MKL_FA_MIN_Q (default 32): fewest query rows that take the oneMKL pipeline; fewer rows use the single-launch TILE/VEC kernels
++    // (agent turns: a few dozen new tokens on a long cached context).
++    static const int mkl_fa_min_q = ggml_sycl_get_env("GGML_SYCL_MKL_FA_MIN_Q", 12);
++    // GGML_SYCL_MKL_FA_DYN_C > 0 replaces the static row threshold by max(GGML_SYCL_MKL_FA_DYN_MIN, DYN_C / n_kv): the MKL pipeline has a ~0.33 ms fixed cost,
++    // the single-launch TILE/VEC kernels scale with rows x n_kv (measured crossover: ~100 rows at 2K, 16 at 8K, 13 at 16K, 8 at 32K, 5 at 60K).
++    static const int64_t mkl_fa_dyn_c   = ggml_sycl_get_env("GGML_SYCL_MKL_FA_DYN_C", 0);
++    static const int64_t mkl_fa_dyn_min = ggml_sycl_get_env("GGML_SYCL_MKL_FA_DYN_MIN", 6);
++    // GGML_SYCL_MKL_FA_LOWGQA_MIN_Q (default 64; 0 = off): row threshold used instead of GGML_SYCL_MKL_FA_MIN_Q when gqa_ratio < 8. The DFlash2 draft (GQA 4, 16-row blocks)
++    // pays ~2 ms per proposal for the MKL pipeline's many small launches; the target model is GQA 16.
++    static const int mkl_fa_lowgqa_min_q = ggml_sycl_get_env("GGML_SYCL_MKL_FA_LOWGQA_MIN_Q", 64);
+     const bool standard_shape = Q->ne[0] >= 64 && Q->ne[0] <= 512 &&
+         Q->ne[0] % 64 == 0 && Q->ne[0] == V->ne[0];
+     // GLM-4.7 Flash's MLA shape is already expressible by the MKL pipeline:
+@@ -159,7 +170,7 @@ static best_fattn_kernel ggml_sycl_get_best_fattn_kernel(const int device, const
+ 
+     if (g_ggml_sycl_enable_mkl_fa == 1 && mask && !sinks && gqa_ratio >= 2 &&
+         (standard_shape || glm_mla_shape) &&
+-        Q->ne[1] >= 32 && K->ne[1] >= 1024 &&
++        Q->ne[1] >= ((mkl_fa_lowgqa_min_q > 0 && gqa_ratio < 8) ? (int64_t) mkl_fa_lowgqa_min_q : mkl_fa_dyn_c > 0 ? std::max<int64_t>(mkl_fa_dyn_min, mkl_fa_dyn_c / std::max<int64_t>(K->ne[1], 1)) : (int64_t) mkl_fa_min_q) && K->ne[1] >= 1024 &&
+         max_bias == 0.0f && logit_softcap == 0.0f &&
+         (Q->ne[3] == K->ne[3] || K->ne[3] == 1)) {
+         // F16 K/V strides must be a multiple of ne[0]*2 (the natural row size
