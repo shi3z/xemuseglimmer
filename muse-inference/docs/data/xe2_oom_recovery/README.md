@@ -27,7 +27,7 @@ The agent benchmark (`docs/data/xe2_agent`) recorded 9 of 18 turns with 0 tokens
 60K context, 20 episodes x 6 turns = **120 turns, one resident process**, official sampling, prefix cache on, chunk 512:
 | layout | turns | valid tool call | zero-token turns | retries | VRAM at turn end first/last | peak | median turn |
 |---|---|---|---|---|---|---|---|
-| flat + preallocation | 120 | 119 | 0 | 0 | 24,142 / 24,143 MiB | 24.19 GiB | 6.4 s |
+| flat + preallocation | 120 | 119 | 0 | 0 | 24,142 / 24,143 MiB | 23.62 GiB | 6.4 s |
 | layer-aware (auto) | 120 | 119 | 0 | 0 | 20,986 / 20,986 MiB | 21.80 GiB | 4.3 s |
 The single miss in each is an invalid JSON sample at T=1.0, not an engine failure. No growth, crash, hang or KV corruption was observed (KV correctness itself was not re-verified in this soak; the earlier flat-vs-ring KL tests are in `docs/data/xe2_layer_kv`).
 
