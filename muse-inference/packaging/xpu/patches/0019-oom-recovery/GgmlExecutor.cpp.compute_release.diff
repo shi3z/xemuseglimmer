@@ -1,0 +1,64 @@
+--- /data/xe2work/r3/GgmlExecutor.cpp.pre_release	2026-12-26 11:30:52.023308536 +0000
++++ /data/xe2work/executorch/backends/native/runtime/engine/ggml/GgmlExecutor.cpp	2026-12-26 11:30:52.033469907 +0000
+@@ -3199,12 +3199,56 @@
+     offgraph_storage_.reset();
+   }
+ 
++  // OOM ladder, "release and rebuild the compute workspace": the scheduler's compute buffers (the worst-case graph of every method, 0.5-1 GiB) stay
++  // resident between steps. Freed here, an old + new K/V coexisting during a staged growth can use that memory; rebuild_compute_buffers() reserves
++  // them again before the next step. No graph is running between steps (growth also drops every graph), so no result or cached state is lost.
++  bool release_compute_buffers() {
++    if (!state_.scheduler) {
++      return false;
++    }
++    ggml_backend_sched_synchronize(state_.scheduler.get());
++    drop_graphs();
++    state_.allocated = nullptr;
++    state_.scheduler.reset();
++    state_.scheduler = make_scheduler(state_.scheduler_size);
++    state_.compute_buffer_bytes = 0;
++    return true;
++  }
++  void rebuild_compute_buffers() {
++    std::erase_if(state_.reserved, [](const auto& graph) { return graph.expired(); });
++    for (const auto& reserved : state_.reserved) {
++      if (const std::shared_ptr<const GraphInstance> graph = reserved.lock()) {
++        reserve_in_scheduler(*graph);
++      }
++    }
++  }
++
+   void bind_offgraph(int64_t rows) {
+-    kv_cache_.pool().reserve(
+-        primary_backend_,
+-        static_cast<int>(rows),
+-        {.headroom_bytes =
+-             state_.compute_buffer_peak_bytes + kv_growth_slack_bytes()});
++    try {
++      if (const char* f = std::getenv("KV_FAULT_GROW")) {  // fault injection: the first N growths are refused as if the device were full
++        static int left = std::atoi(f);
++        if (left > 0 && rows > 1) { --left; throw std::runtime_error("fault injection: K/V growth refused (not enough device memory)"); }
++      }
++      kv_cache_.pool().reserve(
++          primary_backend_,
++          static_cast<int>(rows),
++          {.headroom_bytes =
++               state_.compute_buffer_peak_bytes + kv_growth_slack_bytes()});
++    } catch (const std::exception& refused) {
++      const size_t before = state_.compute_buffer_bytes;
++      if (!release_compute_buffers()) {
++        throw;
++      }
++      std::fprintf(stderr, "[oom_ladder] K/V growth to %d rows refused (%s): released %.1f MiB of compute buffers and retrying\n", static_cast<int>(rows), refused.what(), before / 1048576.0);
++      try {
++        kv_cache_.pool().reserve(primary_backend_, static_cast<int>(rows), {.headroom_bytes = kv_growth_slack_bytes()});
++      } catch (...) {
++        rebuild_compute_buffers();
++        throw;
++      }
++      rebuild_compute_buffers();
++      std::fprintf(stderr, "[oom_ladder] growth succeeded after releasing compute buffers; %.1f MiB re-reserved\n", state_.compute_buffer_bytes / 1048576.0);
++    }
+     if (std::getenv("MEM_PLAN")) {
+       // Per-category device accounting (Phase 3): K/V storage of this cache and the compute-buffer peak, with what is still free.
+       size_t kv_bytes = 0;
