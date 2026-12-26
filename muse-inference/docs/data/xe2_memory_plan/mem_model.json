@@ -1,0 +1,190 @@
+{
+ "model": "peak_MiB = c0 + c_draft*[DFlash] + k_compute*compute_MiB + k_rows*allocated_rows/1000 + KV_MiB (exact K/V sizes)",
+ "coef": {
+  "c0": 16415.744933877948,
+  "c_draft": 2242.586421985525,
+  "k_compute": 1.433111158574775,
+  "k_rows_per_1000": 10.006423869095642
+ },
+ "n": 25,
+ "fit_rms_mib": 341.91604332264995,
+ "loo_rms_mib": 442.5666843869038,
+ "loo_max_abs_mib": 1694.7216689844645,
+ "points": [
+  {
+   "label": "probe A4k_c512_s0",
+   "actual_mib": 19852.23046875,
+   "fit_mib": 19971.37975775106,
+   "loo_pred_mib": 19986.248927170047,
+   "loo_err_mib": 134.01845842004695
+  },
+  {
+   "label": "probe A4k_c512_s12288",
+   "actual_mib": 20493.140625,
+   "fit_mib": 20458.36053607467,
+   "loo_pred_mib": 20454.292824158536,
+   "loo_err_mib": -38.84780084146405
+  },
+  {
+   "label": "probe A4k_c1024_s0",
+   "actual_mib": 19925.2890625,
+   "fit_mib": 19971.37975775106,
+   "loo_pred_mib": 19977.13162049362,
+   "loo_err_mib": 51.842557993619266
+  },
+  {
+   "label": "probe A4k_c1024_s12288",
+   "actual_mib": 20565.89453125,
+   "fit_mib": 20458.36053607467,
+   "loo_pred_mib": 20445.783877216294,
+   "loo_err_mib": -120.11065403370594
+  },
+  {
+   "label": "probe A4k_c2048_s0",
+   "actual_mib": 20469.265625,
+   "fit_mib": 20511.08942007032,
+   "loo_pred_mib": 20522.596260059203,
+   "loo_err_mib": 53.330635059202905
+  },
+  {
+   "label": "probe A4k_c2048_s12288",
+   "actual_mib": 21133.23046875,
+   "fit_mib": 21027.44897714471,
+   "loo_pred_mib": 20991.419060843156,
+   "loo_err_mib": -141.81140790684367
+  },
+  {
+   "label": "probe A8k_c512_s0",
+   "actual_mib": 19804.33984375,
+   "fit_mib": 20012.366069918873,
+   "loo_pred_mib": 20036.578020159264,
+   "loo_err_mib": 232.23817640926427
+  },
+  {
+   "label": "probe A8k_c512_s12288",
+   "actual_mib": 20493.51953125,
+   "fit_mib": 20499.346848242483,
+   "loo_pred_mib": 20499.980776799664,
+   "loo_err_mib": 6.461245549664454
+  },
+  {
+   "label": "probe A8k_c1024_s0",
+   "actual_mib": 19924.97265625,
+   "fit_mib": 20012.366069918873,
+   "loo_pred_mib": 20022.537695977382,
+   "loo_err_mib": 97.5650397273821
+  },
+  {
+   "label": "probe A8k_c1024_s12288",
+   "actual_mib": 20565.86328125,
+   "fit_mib": 20499.346848242483,
+   "loo_pred_mib": 20492.11081379419,
+   "loo_err_mib": -73.75246745581171
+  },
+  {
+   "label": "probe A8k_c2048_s0",
+   "actual_mib": 20469.2265625,
+   "fit_mib": 20597.935289312525,
+   "loo_pred_mib": 20641.029273342683,
+   "loo_err_mib": 171.80271084268315
+  },
+  {
+   "label": "probe A8k_c2048_s12288",
+   "actual_mib": 21133.23046875,
+   "fit_mib": 21091.36506784972,
+   "loo_pred_mib": 21075.734982667534,
+   "loo_err_mib": -57.495486082465504
+  },
+  {
+   "label": "probe A16k_c512_s0",
+   "actual_mib": 20969.1640625,
+   "fit_mib": 20752.58527229646,
+   "loo_pred_mib": 20730.741446817396,
+   "loo_err_mib": -238.42261568260437
+  },
+  {
+   "label": "ring 64k plain",
+   "actual_mib": 18763.93359375,
+   "fit_mib": 19183.82090849254,
+   "loo_pred_mib": 19335.291240747963,
+   "loo_err_mib": 571.3576469979635
+  },
+  {
+   "label": "ring 64k delta",
+   "actual_mib": 21951.4375,
+   "fit_mib": 21778.61993419447,
+   "loo_pred_mib": 21766.728182884362,
+   "loo_err_mib": -184.70931711563753
+  },
+  {
+   "label": "ring 64k rs",
+   "actual_mib": 21951.76171875,
+   "fit_mib": 21778.61993419447,
+   "loo_pred_mib": 21766.705873064377,
+   "loo_err_mib": -185.05584568562335
+  },
+  {
+   "label": "ring 96k plain",
+   "actual_mib": 19701.0078125,
+   "fit_mib": 20113.684030170698,
+   "loo_pred_mib": 20253.824005557122,
+   "loo_err_mib": 552.8161930571223
+  },
+  {
+   "label": "ring 96k delta",
+   "actual_mib": 22888.453125,
+   "fit_mib": 22708.483055872628,
+   "loo_pred_mib": 22678.780566180645,
+   "loo_err_mib": -209.6725588193549
+  },
+  {
+   "label": "ring 96k rs",
+   "actual_mib": 22888.65234375,
+   "fit_mib": 22708.483055872628,
+   "loo_pred_mib": 22678.74768686367,
+   "loo_err_mib": -209.90465688633049
+  },
+  {
+   "label": "ring 128k plain",
+   "actual_mib": 20351.7109375,
+   "fit_mib": 20764.588215345408,
+   "loo_pred_mib": 20929.026729090667,
+   "loo_err_mib": 577.3157915906668
+  },
+  {
+   "label": "ring 128k delta",
+   "actual_mib": 23539.52734375,
+   "fit_mib": 23359.387241047338,
+   "loo_pred_mib": 23303.985004569913,
+   "loo_err_mib": -235.54233918008686
+  },
+  {
+   "label": "ring 128k rs",
+   "actual_mib": 23539.3984375,
+   "fit_mib": 23359.387241047338,
+   "loo_pred_mib": 23304.02464979265,
+   "loo_err_mib": -235.37378770735086
+  },
+  {
+   "label": "flat 64k plain",
+   "actual_mib": 22652.26171875,
+   "fit_mib": 21406.82090849254,
+   "loo_pred_mib": 20957.540049765536,
+   "loo_err_mib": -1694.7216689844645
+  },
+  {
+   "label": "flat 64k delta",
+   "actual_mib": 24640.50390625,
+   "fit_mib": 25141.61993419447,
+   "loo_pred_mib": 25176.102234379036,
+   "loo_err_mib": 535.5983281290355
+  },
+  {
+   "label": "flat 64k rs",
+   "actual_mib": 24640.44921875,
+   "fit_mib": 25141.61993419447,
+   "loo_pred_mib": 25176.105997481314,
+   "loo_err_mib": 535.6567787313143
+  }
+ ]
+}

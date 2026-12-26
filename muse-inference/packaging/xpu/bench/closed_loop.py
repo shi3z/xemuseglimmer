@@ -4,18 +4,20 @@ the next prompt (tool executed in a sandbox directory, result appended to the tr
 previous one (prefix cache). Official sampling (T=1.0, top_p 0.95, top_k 64). Tasks: bugfix, json_edit, refactor (3 files), doc_qa (search a
 long document), tool_out (fix from test output). Success is checked on the sandbox files, not on the format of the answer.
 usage: closed_loop.py <work dir> <out.jsonl> <ctx tokens of reference text> <config name> <seeds> [KEY=VAL env ...]
-  ARMTYPE=DFLASH adds -dflash (probabilistic draft); SESS=<max session tokens>; NEW=<max new tokens per turn, default 120>; TASKS=a,b,c; MAXTURN=10
+  ARMTYPE=DFLASH adds -dflash (probabilistic draft); SESS=<max session tokens>; NEW=<max new tokens per turn, default 200>; TASKS=a,b,c; MAXTURN=10
 Per turn it records: prompt tokens, prefill ms (TTFT), decode ms/tokens, valid tool call, driver wall time; per task: success, turns, wall time."""
-import glob, json, os, random, re, shutil, subprocess, sys, threading, time, queue, unittest, io, importlib.util
+import glob, json, os, random, re, shutil, subprocess, sys, threading, time, queue, zlib
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import glimmer_chat
 W, out, ctx_tokens, cname, nseeds = sys.argv[1:6]; ctx_tokens = int(ctx_tokens.rstrip("k")) * (1000 if ctx_tokens.endswith("k") else 1); nseeds = int(nseeds)
 extra = dict(a.split("=", 1) for a in sys.argv[6:])
 R = f"{W}/b7/examples/models/muse-glimmer-batching/muse_glimmer_batching_runner"; BD = f"{W}/b7/executorch/backends/native/runtime/engine/ggml/ggml/backends"
 TOK = os.path.expanduser("~/xemuseglimmer/muse-inference/tokenizers/glimmer_1_5/tokenizer.json")
 D = f"{W}/r3/cl/{cname}_{ctx_tokens}"; shutil.rmtree(D, ignore_errors=True) if os.path.isdir(D) and D.startswith(f"{W}/r3/cl/") else None; os.makedirs(D, exist_ok=True)
 CPT = 3.9
-TOOLS = ('Reply with exactly ONE JSON object per turn and nothing else: {"tool": NAME, "args": {...}}. Tools: '
-         'read_file {"path"}; search {"query"} (lines of all files containing the query); replace {"path","old","new"} (exact text replacement); '
-         'write_file {"path","content"}; run_tests {} (runs the unit tests of the workspace); finish {"answer"} (ends the task).')
+def _fn(name, desc, props, req): return {"type": "function", "function": {"name": name, "description": desc, "parameters": {"type": "object", "properties": {k: {"type": "string"} for k in props}, "required": req}}}
+TOOL_DEFS = [_fn("read_file", "Read a text file of the workspace.", ["path"], ["path"]), _fn("search", "List the lines of all workspace files that contain the query.", ["query"], ["query"]),
+             _fn("replace", "Replace the exact text `old` by `new` in a file.", ["path", "old", "new"], ["path", "old", "new"]), _fn("write_file", "Create or overwrite a file.", ["path", "content"], ["path", "content"]),
+             _fn("run_tests", "Run the unit tests of the workspace.", [], []), _fn("finish", "End the task; `answer` is the final answer.", ["answer"], [])]
 # ---------------------------------------------------------------- tasks
 def t_bugfix(ws, rnd):
     kind = rnd.choice(["div", "range", "sign"]); fn = rnd.choice(["mean", "average", "avg_value"])
@@ -73,26 +75,32 @@ def run_tool(ws, call):
         if tool == "finish": answers.append(str(a.get("answer", ""))); return "done"
     except Exception as e: return f"error: {type(e).__name__}: {e}"
     return "error: unknown tool"
-def first_json(t):
+def unesc(t):
     t = t.rstrip("\\")
-    try: t = json.loads('"' + t + '"')
-    except Exception: t = t.replace('\\"', '"').replace("\\u000a", "\n")
-    dec = json.JSONDecoder()
-    for m in re.finditer(r"\{", t):
-        try:
-            j, _ = dec.raw_decode(t[m.start():])
-            if isinstance(j, dict) and "tool" in j: return j
-        except Exception: pass
+    try: return json.loads('"' + t + '"')
+    except Exception: return t.replace('\\"', '"').replace("\\u000a", "\n")
+def first_json(t):
+    """First tool call of a generation in the model's native format (<atem:invoke name=...><atem:parameter name=...>), or a user-addressed final message."""
+    t = unesc(t)
+    m = re.search(r'<atem:invoke name="([^"]+)">(.*)', t, re.S)
+    if m:
+        args = {k: v for k, v in re.findall(r'<atem:parameter name="([^"]+)">(.*?)</atem:parameter>', m[2], re.S)}
+        return {"tool": m[1], "args": args}
+    m = re.search(r"to=user<\|message\|>(.*)", t, re.S)
+    if m: return {"tool": "finish", "args": {"answer": m[1].strip()}}
     return None
 VALID = {"read_file", "search", "replace", "write_file", "run_tests", "finish"}
 # ---------------------------------------------------------------- reference context
 pool = open(f"{W}/r3/inc/A60k.txt").read(); ref = pool[:max(0, int(ctx_tokens * CPT))]
-system = TOOLS + "\n<<REFERENCE>>\n" + ref + "\n<<END REFERENCE>>\n"
+SYSTEM = "You are a coding agent working in a small workspace. Solve the task with the tools, one tool call per message, and call finish when you are done.\n\nReference material (not needed for most tasks):\n" + ref
+RENDER = dict(reasoning_effort=extra.get("EFFORT", "medium"))
+def prompt_of(messages, gen=True): return glimmer_chat.render(messages, TOOL_DEFS, add_generation_prompt=gen, **RENDER)
+system = prompt_of([{"role": "system", "content": SYSTEM}], False)
 NMAX = 400; files = [f"{D}/p{i}.txt" for i in range(NMAX + 1)]; gate = f"{D}/gate"; open(gate, "w").write("0"); open(files[0], "w").write(system)
-env = dict(os.environ, PROMPT_FILE=files[0], MUSE_WARMUP="1", MUSE_PROMPT_LIST=":".join(files[1:]), MUSE_LIST_PRINT="1", MUSE_LIST_GATE=gate, DFLASH_SAMPLE_DRAFT="1" if "DFLASH" in extra.get("ARMTYPE", "") else "0", DFLASH_SEED="11")
-env.update({k: v for k, v in extra.items() if k not in ("SESS", "ARMTYPE", "NEW", "CHUNK", "TASKS", "MAXTURN")}); env["MUSE_MAX_STEP_TOKENS"] = extra.get("CHUNK", "512")
+env = dict(os.environ, MUSE_STOP="</atem:function_calls>,<|eot|>", PROMPT_FILE=files[0], MUSE_WARMUP="1", MUSE_PROMPT_LIST=":".join(files[1:]), MUSE_LIST_PRINT="1", MUSE_LIST_GATE=gate, DFLASH_SAMPLE_DRAFT="1" if "DFLASH" in extra.get("ARMTYPE", "") else "0", DFLASH_SEED="11")
+env.update({k: v for k, v in extra.items() if k not in ("SESS", "ARMTYPE", "NEW", "CHUNK", "TASKS", "MAXTURN", "EFFORT")}); env["MUSE_MAX_STEP_TOKENS"] = extra.get("CHUNK", "512")
 cmd = [R, "-backend", "native", "-backend_dir", BD, "-pte", f"{W}/model/native-int4/model.ptn", "-tokenizer", TOK, "-native_device", "sycl:1", "-max_session_tokens", extra.get("SESS", str(ctx_tokens + 12000)),
-       "-max_new_tokens", extra.get("NEW", "120"), "-temperature", "1.0", "-top_p", "0.95", "-top_k", "64", "-prefix_cache_entries", "4", "-prefix_checkpoint_prompt_end", "every", "-prefix_capture_slots", "2", "-prompt", "x"]
+       "-max_new_tokens", extra.get("NEW", "500"), "-temperature", "1.0", "-top_p", "0.95", "-top_k", "64", "-prefix_cache_entries", "4", "-prefix_checkpoint_prompt_end", "every", "-prefix_capture_slots", "2", "-prompt", "x"]
 if "DFLASH" in extra.get("ARMTYPE", ""): cmd += ["-dflash", "-dflash_draft", f"{W}/model/native-int4/dflash2.ptn", "-dflash_n_draft", extra.get("ND", "7"), "-dflash_stats"]
 def vram(pid):
     tot, seen = 0, set()
@@ -134,15 +142,19 @@ try:
     for seed in range(nseeds):
         for name in names:
             rnd = random.Random(1000 * seed + __import__("zlib").crc32(name.encode()) % 997); ws = f"{D}/ws_{name}_{seed}"; os.makedirs(ws, exist_ok=True); answers.clear()
-            task, check = TASKS[name](ws, rnd); transcript = f"\n[task]\n{task}\n"; ts = time.time(); turns = []; done = False; retries_before = sum("[list_retry" in l for l in lines)
+            task, check = TASKS[name](ws, rnd); msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": task}]; ts = time.time(); turns = []; done = False; retries_before = sum("[list_retry" in l for l in lines)
             for turn in range(maxturn):
-                got, wall = one_request(system + transcript + "[assistant]\n")
+                got, wall = one_request(prompt_of(msgs))
                 st = got.get("stats", (0, 0, 0, 0, 0)); fin = got.get("fin", (-1, "")); txt = got.get("text", ""); call = first_json(txt) if st[2] > 0 else None
                 ok_call = bool(call) and call["tool"] in VALID and isinstance(call.get("args", {}), dict)
                 turns.append(dict(turn=turn, prompt_tokens=int(st[0]), prefill_ms=st[1], completion_tokens=int(st[2]), decode_ms=st[3], wall_s=wall, valid_call=ok_call, finish_reason=fin[0], error=fin[1]))
                 if fin[0] not in (0, 1) or not ok_call: result = "error: invalid tool call" if fin[0] in (0, 1) else "error: " + fin[1]
                 else: result = run_tool(ws, call)
-                transcript += "[assistant]\n" + (json.dumps(call) if ok_call else txt[:200]) + "\n[tool result]\n" + result + "\n"
+                if ok_call:
+                    cid = "c%d" % turn; rs = re.search(r"to=self<\|message\|>(.*?)<\|eom\|>", unesc(txt), re.S); msgs.append({"role": "assistant", "content": "", **({"reasoning_content": rs[1]} if rs else {}), "tool_calls": [{"id": cid, "type": "function", "function": {"name": call["tool"], "arguments": {k: v for k, v in call.get("args", {}).items()}}}]})
+                    msgs.append({"role": "tool", "tool_call_id": cid, "content": result})
+                else:
+                    msgs.append({"role": "assistant", "content": unesc(txt)[:300] or "(empty)"}); msgs.append({"role": "user", "content": "That was not a valid tool call. Call one of the tools."})
                 if ok_call and call["tool"] == "finish": done = True; break
             try: success = bool(check())
             except Exception: success = False
