@@ -18,14 +18,14 @@ first = f"{d}/base.txt"; open(first, "w").write(base + INSTR)
 for e in range(neps):
     prompt = base + INSTR
     for k, n in enumerate(SIZES):
-        off = 2000 + (e * len(SIZES) + k) * 4500; piece = pool[off:off + int(n * CPT)]
+        off = (2000 + (e * len(SIZES) + k) * 4500) % max(1, len(pool) - 6000); piece = pool[off:off + int(n * CPT)]
         prompt = prompt + REPLY + "\n[tool output]\n" + piece + INSTR
         f = f"{d}/e{e}_t{k}.txt"; open(f, "w").write(prompt); files.append(f); meta.append((e, k, n))
 env = dict(os.environ, PROMPT_FILE=first, MUSE_WARMUP="1", MUSE_PROMPT_LIST=":".join(files), MUSE_LIST_PRINT="1", DFLASH_SAMPLE_DRAFT="1" if "DFLASH" in extra.get("ARMTYPE", "") else "0", DFLASH_SEED="11")
-env.update({k: v for k, v in extra.items() if k not in ("SESS", "ARMTYPE", "NEW", "CHUNK")}); env["MUSE_MAX_STEP_TOKENS"] = extra.get("CHUNK", "2048")
+env.update({k: v for k, v in extra.items() if k not in ("SESS", "ARMTYPE", "NEW", "CHUNK", "PFX", "ND")}); env["MUSE_MAX_STEP_TOKENS"] = extra.get("CHUNK", "2048")
 cmd = [R, "-backend", "native", "-backend_dir", BD, "-pte", f"{W}/model/native-int4/model.ptn", "-tokenizer", TOK, "-native_device", "sycl:1", "-max_session_tokens", extra.get("SESS", "20000"),
-       "-max_new_tokens", extra.get("NEW", "96"), "-temperature", "1.0", "-top_p", "0.95", "-top_k", "64", "-prefix_cache_entries", "4", "-prefix_checkpoint_prompt_end", "every", "-prefix_capture_slots", "2", "-prompt", "x"]
-if "DFLASH" in extra.get("ARMTYPE", ""): cmd += ["-dflash", "-dflash_draft", f"{W}/model/native-int4/dflash2.ptn", "-dflash_n_draft", "7", "-dflash_stats"]
+       "-max_new_tokens", extra.get("NEW", "96"), "-temperature", "1.0", "-top_p", "0.95", "-top_k", "64", "-prefix_cache_entries", extra.get("PFX", "4"), "-prefix_checkpoint_prompt_end", "every", "-prefix_capture_slots", "2", "-prompt", "x"]
+if "DFLASH" in extra.get("ARMTYPE", ""): cmd += ["-dflash", "-dflash_draft", f"{W}/model/native-int4/dflash2.ptn", "-dflash_n_draft", extra.get("ND", "7"), "-dflash_stats"]
 def vram(pid):
     tot, seen = 0, set()
     for f in glob.glob(f"/proc/{pid}/fdinfo/*"):
@@ -37,10 +37,21 @@ def vram(pid):
         for mm in re.finditer(r"drm-total-vram\d*:\s*(\d+)\s*(\w+)", t): tot += int(mm[1]) * {"KiB": 1024, "MiB": 1 << 20, "GiB": 1 << 30}.get(mm[2], 1)
     return tot
 t0 = time.time(); pr = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True); buf = []
-th = threading.Thread(target=lambda: buf.append(pr.stderr.read())); th.start(); peakv = 0
-while pr.poll() is None: peakv = max(peakv, vram(pr.pid)); time.sleep(0.2)
+cur = [0]; series = []; marks = []
+def reader():
+    lines = []
+    for ln in pr.stderr:
+        lines.append(ln)
+        if ln.startswith("[list "): marks.append((time.time() - t0, ln.strip(), cur[0]))
+    buf.append("".join(lines))
+th = threading.Thread(target=reader); th.start(); peakv = 0
+while pr.poll() is None:
+    cur[0] = vram(pr.pid); peakv = max(peakv, cur[0]); series.append((round(time.time() - t0, 2), cur[0] >> 20)); time.sleep(0.2)
 th.join(); err = buf[0]
-lst = re.findall(r"\[list (\d+)\] prompt_tokens=(\d+) prefill_ms=([\d.]+) completion_tokens=(\d+) decode_ms=([\d.]+)", err); txt = dict(re.findall(r"\[listtext (\d+)\] \"(.*)\"$", err, re.M))
+open(f"{d}/stderr.log", "w").write(err); json.dump(dict(series=series, marks=marks, rc=pr.returncode), open(f"{d}/vram_series.json", "w"))
+allL = re.findall(r"\[list (\d+)\] prompt_tokens=(\d+) prefill_ms=([\d.]+) completion_tokens=(\d+) decode_ms=([\d.]+)", err); lastL = {}
+for x in allL: lastL[x[0]] = x   # the last attempt of each request wins; earlier attempts are counted as retries
+lst = [lastL[k] for k in sorted(lastL, key=int)]; fin = dict((k, (int(r), m)) for k, r, m in re.findall(r"\[list_finish (\d+)\] reason=(\d+)(?: error=(.*))?", err)); rej = re.findall(r"\[list_reject (\d+)\]", err); retries = collections_c = {k: len(re.findall(r"\[list_retry %s\]" % k, err)) for k in lastL}; txt = dict(re.findall(r"\[listtext (\d+)\] \"(.*)\"$", err, re.M))
 def valid(t):
     t = t.rstrip("\\")
     try: t = json.loads('"' + t + '"')
@@ -56,9 +67,10 @@ def valid(t):
     return False
 st = re.findall(r"speculative stats:[^\n]*", err); peak = re.findall(r"vram_peak", err)
 with open(out, "a") as f:
-    prev = {}
     for (k, pt, ms, ct, dm), (e, turn, n) in zip(lst, meta):
-        f.write(json.dumps(dict(config=cname, ctx=ctx, episode=e, turn=turn, new_tokens_nominal=n, prompt_tokens=int(pt), prefill_ms=float(ms), completion_tokens=int(ct), decode_ms=float(dm), ok=valid(txt.get(k, "")), vram_peak_mib=peakv / 2**20, text=txt.get(k, "")[:200])) + "\n")
+        reason, msg = fin.get(k, (-1, "no terminal event"))
+        okk = reason in (0, 1) and int(ct) > 0 and valid(txt.get(k, ""))
+        f.write(json.dumps(dict(config=cname, ctx=ctx, episode=e, turn=turn, new_tokens_nominal=n, prompt_tokens=int(pt), prefill_ms=float(ms), completion_tokens=int(ct), decode_ms=float(dm), ok=okk, finish_reason=reason, error=msg, retries=retries.get(k, 0), vram_peak_mib=peakv / 2**20, text=txt.get(k, "")[:200])) + "\n")
 if st: open(out + ".stats", "a").write(f"{cname} {ctx} {st[-1]}\n")
 print(cname, ctx, "turns", len(lst), "of", len(files), "wall %.0fs" % (time.time() - t0)); 
 if not lst: print(err[-600:])

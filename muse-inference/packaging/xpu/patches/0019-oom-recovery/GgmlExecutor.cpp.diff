@@ -1,0 +1,24 @@
+--- /data/xe2work/r3/GgmlExecutor.cpp.pre_slack	2026-12-25 22:48:07.011477617 +0000
++++ /data/xe2work/executorch/backends/native/runtime/engine/ggml/GgmlExecutor.cpp	2026-12-25 22:48:07.021509547 +0000
+@@ -128,7 +128,11 @@
+ // compute buffers this context has held: the scratch GPU backends allocate per
+ // op outside those buffers, which ggml does not report and which aborts the
+ // process when it cannot be allocated.
+-constexpr size_t kKvGrowthSlackBytes = size_t{512} << 20;
++// Free memory the K/V growth must leave (on top of the compute-buffer peak). KV_SLACK_MB overrides the 512 MiB default (diagnostic).
++size_t kv_growth_slack_bytes() {
++  static const size_t v = [] { const char* e = std::getenv("KV_SLACK_MB"); return (e ? static_cast<size_t>(std::atoll(e)) : size_t{512}) << 20; }();
++  return v;
++}
+ 
+ struct KeyCompare {
+   std::string compare; // le or lt
+@@ -3200,7 +3204,7 @@
+         primary_backend_,
+         static_cast<int>(rows),
+         {.headroom_bytes =
+-             state_.compute_buffer_peak_bytes + kKvGrowthSlackBytes});
++             state_.compute_buffer_peak_bytes + kv_growth_slack_bytes()});
+     if (offgraph_storage_) {
+       return;
+     }

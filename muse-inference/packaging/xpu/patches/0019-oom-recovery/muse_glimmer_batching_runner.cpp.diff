@@ -1,0 +1,60 @@
+--- /data/xe2work/r3/runner_main.cpp.pre_retry	2026-12-25 22:22:40.894696700 +0000
++++ /data/xe2work/executorch/examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_runner.cpp	2026-12-25 22:22:56.236097422 +0000
+@@ -5,6 +5,7 @@
+  * This source code is licensed under the BSD-style license found in the
+  * LICENSE file in the root directory of this source tree.
+  */
++#include <atomic>
+ #include <executorch/examples/models/muse-glimmer/runtime/runners/batching_bootstrap.h>
+ #include <nlohmann/json.hpp>
+ #include <algorithm>
+@@ -211,17 +212,22 @@
+           for (;;) { std::ifstream g(gate); long v = -1; g >> v; if (v >= idx) break; std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+         }
+         ptn_dump_request = idx;  // LOGIT_DUMP records of this request carry idx in bits 8.. of the kind
+-        auto req = make_prompt_request(batching_runtime->backend.preparation->image_limits.max_encoded_bytes);
+         if (auto error = batching_runtime->runtime->open_session_async(sid).get())
+           throw std::runtime_error(error->message);
+-        llm::serving::PromptPreparation prep =
+-            [req = std::move(req), spec = batching_runtime->backend.preparation](
+-                const llm::serving::PromptPreparationContext& context) {
+-              return llm::prepare_muse_glimmer_prompt(req, context, spec);
+-            };
++        // A step the device had no memory for is retriable: the serving layer drops prefix checkpoints, then the request is re-sent on a
++        // fresh session (MUSE_LIST_RETRY attempts, default 2). Every attempt's outcome is printed.
++        const int max_retry = std::getenv("MUSE_LIST_RETRY") ? std::atoi(std::getenv("MUSE_LIST_RETRY")) : 2;
++        for (int attempt = 0;; ++attempt) {
++          auto mem_fail = std::make_shared<std::atomic<bool>>(false);
++          auto req = make_prompt_request(batching_runtime->backend.preparation->image_limits.max_encoded_bytes);
++          llm::serving::PromptPreparation prep =
++              [req = std::move(req), spec = batching_runtime->backend.preparation](
++                  const llm::serving::PromptPreparationContext& context) {
++                return llm::prepare_muse_glimmer_prompt(req, context, spec);
++              };
+         auto gen_text = std::make_shared<std::string>();
+         auto gen = batching_runtime->runtime->generate(
+-            sid, std::move(prep), options, [idx, gen_text](llm::serving::GenerationEvent event) {
++            sid, std::move(prep), options, [idx, gen_text, mem_fail](llm::serving::GenerationEvent event) {
+               if (auto* text = std::get_if<llm::serving::TextEvent>(&event)) *gen_text += text->text;
+               if (auto* done = std::get_if<llm::serving::TerminalEvent>(&event)) {
+                 if (std::getenv("MUSE_LIST_PRINT")) {  // diagnostic: the generated text of each list request, JSON-escaped on stderr
+@@ -229,6 +235,7 @@
+                   for (unsigned char c : *gen_text) { if (c == '"' || c == '\\') { esc += '\\'; esc += c; } else if (c < 32) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); esc += b; } else esc += c; }
+                   std::fprintf(stderr, "[listtext %d] \"%s\"\n", idx, esc.c_str());
+                 }
++                if (done->finish_reason == llm::serving::FinishReason::Failed && done->error && done->error->code == llm::serving::ErrorCode::DeviceMemoryExhausted) mem_fail->store(true);
+                 const auto& st = done->stats;
+                 std::fprintf(stderr, "[list %d] prompt_tokens=%zu prefill_ms=%.1f completion_tokens=%zu decode_ms=%.1f\n", idx,
+                     st.prompt_tokens, st.prefill_ms, st.completion_tokens, st.decode_ms);
+@@ -239,6 +246,11 @@
+             });
+         if (auto* h = std::get_if<llm::serving::RequestHandle>(&gen)) h->wait();
+         else if (auto* e = std::get_if<llm::serving::ServingError>(&gen)) std::fprintf(stderr, "[list_reject %d] code=%d %s\n", idx, static_cast<int>(e->code), e->message.c_str());
++          if (!mem_fail->load() || attempt >= max_retry) break;
++          std::fprintf(stderr, "[list_retry %d] attempt %d after device-memory refusal\n", idx, attempt + 1);
++          batching_runtime->runtime->close_session_async(sid).get();
++          if (auto error = batching_runtime->runtime->open_session_async(sid).get()) throw std::runtime_error(error->message);
++        }
+         if (!std::getenv("MUSE_KEEP_SESSIONS")) batching_runtime->runtime->close_session_async(sid).get();
+       }
+     }

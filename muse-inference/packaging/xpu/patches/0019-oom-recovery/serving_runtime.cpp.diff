@@ -1,0 +1,40 @@
+--- /data/xe2work/r3/serving_runtime.cpp.orig	2026-12-25 22:22:40.893774940 +0000
++++ /data/xe2work/executorch/extension/llm/serving/serving_runtime.cpp	2026-12-25 22:22:48.575408721 +0000
+@@ -10,6 +10,7 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cstdio>
+ #include <cmath>
+ #include <condition_variable>
+ #include <deque>
+@@ -1189,6 +1190,7 @@
+     const auto rejected_length = prior && *prior == Selection::Unavailable
+         ? checked.start
+         : std::nullopt;
++    relieve_memory_pressure();
+ #if ET_HAS_EXCEPTIONS
+     try {
+ #endif
+@@ -2009,6 +2011,21 @@
+   const tokenizers::Tokenizer* const tokenizer_;
+   const ModelPreparer model_preparer_;
+   std::unique_ptr<batching::Runner> runner_;
++  // Device-memory pressure relief (control thread): when the engine refused a step for lack of device memory since the last admission, the
++  // least recently used half of the prefix-cache checkpoints is dropped (their private cells are freed) before the next request is placed.
++  void relieve_memory_pressure() {
++    const std::uint64_t now = runner_->memory_refusals();
++    if (now == seen_memory_refusals_) {
++      return;
++    }
++    seen_memory_refusals_ = now;
++    const std::size_t n = prefix_cache_.size();
++    if (n > 0) {
++      const std::size_t dropped = prefix_cache_.evict_lru((n + 1) / 2);
++      std::fprintf(stderr, "[mem_pressure] step refused for device memory: dropped %zu of %zu prefix checkpoints\n", dropped, n);
++    }
++  }
++  std::uint64_t seen_memory_refusals_ = 0;
+   batching::PrefixCache prefix_cache_;
+   // A capture holds its transient row until collection, including failures.
+   std::atomic<std::size_t> capture_lanes_used_{0};

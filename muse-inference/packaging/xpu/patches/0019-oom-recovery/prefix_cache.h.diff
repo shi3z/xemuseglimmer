@@ -1,0 +1,19 @@
+--- /data/xe2work/r3/prefix_cache.h.orig	2026-12-25 22:22:40.892865912 +0000
++++ /data/xe2work/executorch/extension/llm/batching/prefix_cache.h	2026-12-25 22:22:40.907116438 +0000
+@@ -474,6 +474,16 @@
+     entries_.clear();
+   }
+ 
++  // Memory-pressure relief: drops the `n` least recently used entries (each frees the cells only it still owns).
++  std::size_t evict_lru(std::size_t n) {
++    std::size_t dropped = 0;
++    while (dropped < n && !entries_.empty()) {
++      entries_.pop_back();
++      ++dropped;
++    }
++    return dropped;
++  }
++
+   std::size_t size() const {
+     return entries_.size();
+   }
