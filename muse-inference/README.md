@@ -4,6 +4,22 @@ Run Meta's Muse models, including [Muse Glimmer 1.5 30B](https://huggingface.co/
 
 You need macOS 26.2 or newer on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU supported by ROCm 10.0. Python 3.11+.
 
+## Intel Arc Pro B60 (Xe2 / Battlemage) port: experimental branches
+
+This repository also carries a port of the Muse Glimmer 1.5 30B (Q4_K) runtime to the Intel Arc Pro B60 (SYCL/XMX/ESIMD, one 24 GB card). It lives on **experimental branches** (current: `experimental-bline-port`); `main` is the stable build and is only changed with items that passed the regression checks. Full write-up, raw data and reproduction commands: [docs/xe2.md](docs/xe2.md), [docs/INVENTORY_round10.md](docs/INVENTORY_round10.md) (what is implemented / verified / missing), `docs/data/xe2_*`, figures in `docs/img/`.
+
+Measured on one B60 with the official sampling settings (temperature 1.0, top-p 0.95, top-k 64):
+
+| | result | where |
+|---|---|---|
+| Probabilistic DFlash (speculative sampling, 7 draft tokens) | 44-47 tok/s decode in agent loops vs 16-24 plain; same target distribution | `docs/xe2.md`, `xe2_closed_loop/` |
+| Context | 128K fits at 22.9 GiB peak; 96K and 128K closed-loop agent episodes solved (small n); 1020-turn soak at 60K with 0 errors | `xe2_context/`, `xe2_soak1k/`, `xe2_closed_loop/` |
+| Layer-aware KV (13 global + 39 sliding layers) | memory model, window table, rewind guard, 270,000-op randomized correctness test with 0 violations | `xe2_layer_kv/`, `xe2_kv_random/` |
+| Multi-agent shared KV | 8K context, 90% shared: 26.5 aggregate tok/s at 8 agents vs 3.7 for independent sessions (one run per point) | `xe2_multi_agent/` |
+| OOM recovery | K/V-growth refusals recovered by releasing compute buffers; 9/9 injected faults, byte-identical greedy output | `xe2_oom_ladder/` |
+
+Negative or inconclusive results are kept in the same documents: draft latency is 14.5-15.2 ms per cycle (target 8 ms not reached), the cost-based copy selector is 9% slower, SYCL Graphs 20% slower, W4A8 gives no end-to-end gain (all off by default), and multi-agent orchestration showed no accuracy gain on the first (saturated) task set; the redesigned hard-task study is in `docs/data/xe2_multi_agent/`.
+
 ## Quickstart
 
 **Set up an environment** with [uv](https://docs.astral.sh/uv/getting-started/installation/) (skip if yours is already active):

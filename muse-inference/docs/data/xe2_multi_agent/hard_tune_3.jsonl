@@ -1,0 +1,12 @@
+{"split": "tune", "cat": "contradict", "d": 3, "i": 0, "effort": "medium", "correct": true, "tokens": 404, "ptokens": 333, "wall_s": 20.50310468673706, "truncated": false}
+{"split": "tune", "cat": "contradict", "d": 3, "i": 1, "effort": "medium", "correct": true, "tokens": 353, "ptokens": 181, "wall_s": 15.007309675216675, "truncated": false}
+{"split": "tune", "cat": "contradict", "d": 3, "i": 2, "effort": "medium", "correct": true, "tokens": 463, "ptokens": 193, "wall_s": 19.817159175872803, "truncated": false}
+{"split": "tune", "cat": "contradict", "d": 3, "i": 3, "effort": "medium", "correct": true, "tokens": 552, "ptokens": 176, "wall_s": 23.56431269645691, "truncated": false}
+{"split": "tune", "cat": "contradict", "d": 4, "i": 0, "effort": "medium", "correct": true, "tokens": 556, "ptokens": 217, "wall_s": 23.838875770568848, "truncated": false}
+{"split": "tune", "cat": "contradict", "d": 4, "i": 1, "effort": "medium", "correct": true, "tokens": 844, "ptokens": 232, "wall_s": 36.174790382385254, "truncated": false}
+{"split": "tune", "cat": "contradict", "d": 4, "i": 2, "effort": "medium", "correct": true, "tokens": 864, "ptokens": 223, "wall_s": 37.183671951293945, "truncated": false}
+{"split": "tune", "cat": "contradict", "d": 4, "i": 3, "effort": "medium", "correct": true, "tokens": 515, "ptokens": 213, "wall_s": 22.441472053527832, "truncated": false}
+{"split": "tune", "cat": "contradict", "d": 5, "i": 0, "effort": "medium", "correct": true, "tokens": 581, "ptokens": 257, "wall_s": 25.344062566757202, "truncated": false}
+{"split": "tune", "cat": "contradict", "d": 5, "i": 1, "effort": "medium", "correct": true, "tokens": 551, "ptokens": 241, "wall_s": 24.04667615890503, "truncated": false}
+{"split": "tune", "cat": "contradict", "d": 5, "i": 2, "effort": "medium", "correct": true, "tokens": 595, "ptokens": 265, "wall_s": 25.96510410308838, "truncated": false}
+{"split": "tune", "cat": "contradict", "d": 5, "i": 3, "effort": "medium", "correct": true, "tokens": 510, "ptokens": 251, "wall_s": 22.29292941093445, "truncated": false}
