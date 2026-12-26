@@ -1,6 +1,15 @@
 --- /data/xe2work/r3/cell_cache.cpp.orig	2026-12-25 16:10:16.930443758 +0000
-+++ /data/xe2work/executorch/extension/llm/cache/cell_cache.cpp	2026-12-25 20:56:32.074552693 +0000
-@@ -30,6 +30,29 @@
++++ /data/xe2work/executorch/extension/llm/cache/cell_cache.cpp	2026-12-26 01:53:22.952662422 +0000
+@@ -10,6 +10,8 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <cstdio>
++#include <cstdlib>
+ 
+ namespace executorch {
+ namespace extension {
+@@ -30,6 +32,29 @@
    }
  }
  
@@ -30,7 +39,7 @@
  // -- CacheControl ------------------------------------------------------------
  
  int CellCache::capacity() const {
-@@ -46,6 +69,12 @@
+@@ -46,6 +71,12 @@
    declared_ = false;
    step_seq_ids_.clear();
    step_pos_.clear();
@@ -43,7 +52,7 @@
    invalidate_steps();
  }
  
-@@ -56,7 +85,7 @@
+@@ -56,7 +87,7 @@
      return false;
    }
    for (int32_t seq_id : seq_ids) {
@@ -52,7 +61,18 @@
        return false;
      }
    }
-@@ -94,6 +123,7 @@
+@@ -77,6 +108,10 @@
+     }
+   }
+   step_seq_ids_ = seq_ids;
++  ++use_tick_;
++  for (int32_t q : seq_ids) {
++    last_use_[q] = use_tick_;
++  }
+   declared_ = true;
+   invalidate_steps();
+   return true;
+@@ -94,6 +129,7 @@
    for (int32_t seq_id = 0; seq_id < kMaxSeqs; ++seq_id) {
      if (!live(seq_id)) {
        reserved_ |= bit(seq_id);
@@ -60,10 +80,12 @@
        return seq_id;
      }
    }
-@@ -111,6 +141,31 @@
+@@ -111,6 +147,33 @@
      return std::nullopt;
    }
    const uint64_t src_bit = bit(src), dst_bit = bit(*dst);
++  ++use_tick_;
++  last_use_[src] = last_use_[*dst] = use_tick_;
 +  if (wcap_ > 0 && !(winvalid_ & src_bit)) {
 +    reserved_ &= ~dst_bit;
 +    return std::nullopt;
@@ -92,7 +114,7 @@
    for (int i = 0; i < used_end_; ++i) {
      if ((owners_[i] & src_bit) && (!upto || pos_[i] < *upto)) {
        owners_[i] |= dst_bit;
-@@ -141,7 +196,26 @@
+@@ -141,7 +204,26 @@
    return true;
  }
  
@@ -119,7 +141,7 @@
    const uint64_t b = bit(seq_id);
    for (int i = 0; i < used_end_; ++i) {
      if ((owners_[i] & b) && pos_[i] >= from) {
-@@ -290,9 +364,96 @@
+@@ -290,9 +372,119 @@
    ++info.count;
  }
  
@@ -162,7 +184,7 @@
 +  int victim = -1;
 +  for (int s = 0; s < kMaxSeqs; ++s) {
 +    if ((reserved_ & bit(s)) && (winvalid_ & bit(s)) && !(in_step & bit(s)) && info_[s].count > 0 &&
-+        (victim < 0 || info_[s].max_pos < info_[victim].max_pos)) {
++        (victim < 0 || last_use_[s] < last_use_[victim])) {
 +      victim = s;
 +    }
 +  }
@@ -191,7 +213,30 @@
 +  if (wcap_ - wused_count_ < length) {
 +    evict_window_slots();
 +    while (wcap_ - wused_count_ < length) {
-+      if (!invalidate_window_victim()) {
++      // Rows that only an invalidated checkpoint kept alive become reclaimable the moment its ownership is dropped: invalidate one idle
++      // sequence at a time and sweep again, instead of dropping every checkpoint first (which also loses prefix hits for nothing).
++      if (invalidate_window_victim()) {
++        evict_window_slots();
++        continue;
++      }
++      {
++        if (std::getenv("KV_TRACE")) {
++          // Diagnostic: who holds the window table when it refuses a step.
++          std::fprintf(stderr, "[win_refuse] need %d slots, cap %d, in use %d (end %d);", length, wcap_, wused_count_, wused_end_);
++          std::fprintf(stderr, " (first %d)", step_seq_ids_.empty() ? -1 : step_seq_ids_[0]);
++          std::fprintf(stderr, "\n[win_refuse] step positions %d..%d, window %d margin %d\n", step_pos_.empty() ? -1 : step_pos_.front(), step_pos_.empty() ? -1 : step_pos_.back(), wwindow_, wmargin_);
++          for (int j = 0; j < wused_end_ && !step_seq_ids_.empty(); ++j) { (void)j; }
++          { const int before = wused_count_; evict_window_slots(); std::fprintf(stderr, "[win_refuse] re-evict: %d -> %d rows in use; thresholds per seq:", before, wused_count_);
++            for (int q = 0; q < kMaxSeqs; ++q) if ((reserved_ & bit(q)) && (winvalid_ & bit(q))) std::fprintf(stderr, " seq%d max_pos %d -> keep >= %d;", q, info_[q].max_pos, info_[q].max_pos - wwindow_ - wmargin_ + 1);
++            std::fprintf(stderr, "\n"); }
++          { int lo = 1 << 30, hi = -1; for (int j = 0; j < wused_end_; ++j) if (wpos_[j] >= 0) { lo = std::min(lo, wpos_[j]); hi = std::max(hi, wpos_[j]); } std::fprintf(stderr, "[win_refuse] row positions %d..%d\n", lo, hi); }
++          for (int q = 0; q < kMaxSeqs; ++q) {
++            if (!(reserved_ & bit(q))) continue;
++            int owned = 0, sole = 0;
++            for (int j = 0; j < wused_end_; ++j) if (wowners_[j] & bit(q)) { ++owned; if (wowners_[j] == bit(q)) ++sole; }
++            std::fprintf(stderr, "[win_refuse]  seq %d: valid=%d count=%d max_pos=%d window_rows_owned=%d sole_owned=%d\n", q, (winvalid_ & bit(q)) ? 1 : 0, info_[q].count, info_[q].max_pos, owned, sole);
++          }
++        }
 +        return false;
 +      }
 +    }
@@ -216,7 +261,7 @@
    // A free cell leaves every cell below it occupied, so the next scan resumes
    // past it.
    int from = 0;
-@@ -307,6 +468,17 @@
+@@ -307,6 +499,17 @@
    for (int i = 0; i < length; ++i) {
      claim(cells_[i], step_pos_[i], step_seq_ids_[i]);
    }
@@ -234,7 +279,7 @@
    return true;
  }
  
-@@ -315,10 +487,12 @@
+@@ -315,10 +518,12 @@
    if (it != steps_.end()) {
      return it->second;
    }
@@ -249,7 +294,7 @@
    if (dflash_block_size_) {
      const int queries = std::max(1, *dflash_block_size_);
      for (int begin = 0; begin < step.length;) {
-@@ -334,12 +508,19 @@
+@@ -334,12 +539,19 @@
    }
    if (dflash_block_size_ && query_rows_only_) {
      step.query_rows_only = true;
@@ -274,7 +319,7 @@
      }
    } else {
      step.mask_bits = build_mask(window);
-@@ -371,6 +552,20 @@
+@@ -371,6 +583,20 @@
    }
  }
  

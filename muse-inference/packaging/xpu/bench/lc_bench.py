@@ -5,8 +5,8 @@ usage: lc_bench.py <work dir> <out.jsonl> <ctx list e.g. 8k,16k,30k,32k,60k> <mo
 import glob, json, os, re, subprocess, sys, threading, time
 W, out, ctxs, modes, reps = sys.argv[1:6]; nd = sys.argv[6] if len(sys.argv) > 6 else "7"; nnew = sys.argv[7] if len(sys.argv) > 7 else "128"
 R = f"{W}/b7/examples/models/muse-glimmer-batching/muse_glimmer_batching_runner"; BD = f"{W}/b7/executorch/backends/native/runtime/engine/ggml/ggml/backends"
-TOK = os.path.expanduser("~/xemuseglimmer/muse-inference/tokenizers/glimmer_1_5/tokenizer.json"); MS = {"8k": 9984, "16k": 18432, "30k": 30208, "32k": 34304, "60k": 62720, "128k": 131584}
-CHUNK = {"60k": "512", "128k": "512"}
+TOK = os.path.expanduser("~/xemuseglimmer/muse-inference/tokenizers/glimmer_1_5/tokenizer.json"); MS = {"8k": 9984, "16k": 18432, "30k": 30208, "32k": 34304, "60k": 62720, "64k": 67584, "80k": 83968, "96k": 100352, "128k": 131584}
+CHUNK = {"60k": "512", "64k": "512", "80k": "512", "96k": "512", "128k": "512"}
 def vram(pid):
     tot, seen = 0, set()
     for f in glob.glob(f"/proc/{pid}/fdinfo/*"):
@@ -23,7 +23,7 @@ for ctx in ctxs.split(","):
         for mode in modes.split(","):
             base, _, rest = mode.partition(":"); nd_m = rest.split("+")[0] if rest else nd; adaptive = "ad" in rest.split("+")[1:]
             cmd = [R, "-backend", "native", "-backend_dir", BD, "-pte", f"{W}/model/native-int4/model.ptn", "-tokenizer", TOK, "-native_device", "sycl:1", "-max_session_tokens", str(MS[ctx]),
-                   "-max_new_tokens", nnew, "-temperature", "1.0", "-top_p", "0.95", "-top_k", "64", "-dflash", "-dflash_draft", f"{W}/model/native-int4/dflash2.ptn", "-dflash_n_draft", nd_m, "-dflash_stats", "-prompt", "x"]
+                   "-max_new_tokens", nnew, "-temperature", "1.0", "-top_p", "0.95", "-top_k", "64"] + ([] if base == "plain" else ["-dflash", "-dflash_draft", f"{W}/model/native-int4/dflash2.ptn", "-dflash_n_draft", nd_m, "-dflash_stats"]) + ["-prompt", "x"]
             env = dict(os.environ, PROMPT_FILE=f"{W}/r3/inc/A{ctx}.txt", MUSE_WARMUP="1", MUSE_MAX_STEP_TOKENS=CHUNK.get(ctx, "2048"), SPEC_TIMING="1", DFLASH_SEED=str(1000 + rep),
                        GGML_SYCL_MKL_FA_LOWGQA_MIN_Q=os.environ.get("GGML_SYCL_MKL_FA_LOWGQA_MIN_Q", "64"), DFLASH_SAMPLE_DRAFT="1" if base == "rs" else "0")
             env.update(dict(a.split("=", 1) for a in os.environ.get("LC_ENV", "").split()))
