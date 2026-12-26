@@ -1,0 +1,15 @@
+base 1 [stats] prompt_tokens=3696 prefill_ms=6526.9 completion_tokens=256 decode_ms=6268.6 decode_tok_s=40.84
+base 2 [stats] prompt_tokens=3696 prefill_ms=6519.1 completion_tokens=256 decode_ms=5621.3 decode_tok_s=45.54
+base 3 [stats] prompt_tokens=3696 prefill_ms=6523.7 completion_tokens=256 decode_ms=6277.8 decode_tok_s=40.78
+graph 1 [stats] prompt_tokens=3696 prefill_ms=6526.3 completion_tokens=256 decode_ms=7759.1 decode_tok_s=32.99
+graph 2 [stats] prompt_tokens=3696 prefill_ms=6522.0 completion_tokens=256 decode_ms=6901.9 decode_tok_s=37.09
+graph 3 [stats] prompt_tokens=3696 prefill_ms=6524.9 completion_tokens=256 decode_ms=7772.6 decode_tok_s=32.94
+imm0 1 [stats] prompt_tokens=3696 prefill_ms=6520.5 completion_tokens=256 decode_ms=5628.4 decode_tok_s=45.48
+imm0 2 [stats] prompt_tokens=3696 prefill_ms=6515.4 completion_tokens=256 decode_ms=4405.3 decode_tok_s=58.11
+imm0 3 [stats] prompt_tokens=3696 prefill_ms=6523.5 completion_tokens=256 decode_ms=7515.2 decode_tok_s=34.06
+imm1 1 [stats] prompt_tokens=3696 prefill_ms=6511.6 completion_tokens=256 decode_ms=6518.1 decode_tok_s=39.28
+imm1 2 [stats] prompt_tokens=3696 prefill_ms=6523.0 completion_tokens=256 decode_ms=5703.3 decode_tok_s=44.89
+imm1 3 [stats] prompt_tokens=3696 prefill_ms=6518.3 completion_tokens=256 decode_ms=7688.7 decode_tok_s=33.30
+v2 1 [stats] prompt_tokens=3696 prefill_ms=6514.6 completion_tokens=256 decode_ms=6186.4 decode_tok_s=41.38
+v2 2 [stats] prompt_tokens=3696 prefill_ms=6513.8 completion_tokens=256 decode_ms=4470.4 decode_tok_s=57.27
+v2 3 [stats] prompt_tokens=3696 prefill_ms=6510.7 completion_tokens=256 decode_ms=6764.1 decode_tok_s=37.85

@@ -1,0 +1,12 @@
+spec phase ms/verify: groups 19 verify 94.174 accept+commit 1.226 on_accept 0.000 propose 14.731 observe 0.000 sum 110.131 cycle_wall 76.745 outside 0.013
+spec phase ms/verify: groups 17 verify 61.404 accept+commit 1.818 on_accept 0.000 propose 14.237 observe 0.000 sum 77.460 cycle_wall 77.498 outside 0.012
+spec phase ms/verify: groups 14 verify 61.948 accept+commit 1.693 on_accept 0.000 propose 14.770 observe 0.000 sum 78.411 cycle_wall 78.539 outside 0.018
+spec phase ms/verify: groups 22 verify 62.127 accept+commit 1.542 on_accept 0.000 propose 14.402 observe 0.000 sum 78.072 cycle_wall 78.066 outside 0.018
+spec phase ms/verify: groups 14 verify 62.599 accept+commit 2.056 on_accept 0.000 propose 14.186 observe 0.000 sum 78.840 cycle_wall 78.886 outside 0.018
+spec phase ms/verify: groups 14 verify 62.453 accept+commit 2.013 on_accept 0.000 propose 14.304 observe 0.000 sum 78.771 cycle_wall 78.839 outside 0.019
+spec phase ms/verify: groups 7 verify 63.544 accept+commit 1.956 on_accept 0.000 propose 14.533 observe 0.000 sum 80.033 cycle_wall 79.672 outside 0.023
+spec phase ms/verify: groups 12 verify 62.504 accept+commit 1.628 on_accept 0.000 propose 14.779 observe 0.000 sum 78.911 cycle_wall 78.992 outside 0.020
+spec phase ms/verify: groups 12 verify 61.814 accept+commit 1.564 on_accept 0.000 propose 14.535 observe 0.000 sum 77.913 cycle_wall 78.034 outside 0.021
+spec phase ms/verify: groups 26 verify 62.369 accept+commit 1.373 on_accept 0.000 propose 14.676 observe 0.000 sum 78.418 cycle_wall 78.474 outside 0.019
+spec phase ms/verify: groups 25 verify 62.125 accept+commit 1.437 on_accept 0.000 propose 14.518 observe 0.000 sum 78.081 cycle_wall 78.124 outside 0.018
+spec phase ms/verify: groups 16 verify 62.538 accept+commit 1.274 on_accept 0.000 propose 14.487 observe 0.000 sum 78.299 cycle_wall 78.341 outside 0.019

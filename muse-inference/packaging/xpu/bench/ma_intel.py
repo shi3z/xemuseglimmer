@@ -61,7 +61,7 @@ def check(task, answer_text):
 TOK = os.path.expanduser("~/xemuseglimmer/muse-inference/tokenizers/glimmer_1_5/tokenizer.json"); BD = f"{W}/b7/executorch/backends/native/runtime/engine/ggml/ggml/backends"; R = f"{W}/b7/examples/models/muse-glimmer-batching/muse_glimmer_batching_worker"
 env = dict(os.environ, MUSE_MAX_STEP_TOKENS="512", MUSE_WARMUP="0", KV_PREALLOC="auto"); env.pop("KV_WIN_SLOTS", None)
 cmd = [R, "-backend", "native", "-backend_dir", BD, "-pte", f"{W}/model/native-int4/model.ptn", "-tokenizer", TOK, "-native_device", "sycl:1", "-max_session_tokens", str(CTXCH // 3 + 9000), "-max_sessions", "20", "-max_decode_sequences", "8", "-max_inflight_requests", "16"]
-errf = open(f"{W}/r3/mi_{CONFIG}{BREADTH}.err", "w"); pr = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, bufsize=1)
+errf = open(f"{W}/r3/mi_{CONFIG}{BREADTH}{X.get('EFFORT', '')}.err", "w"); pr = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf, text=True, bufsize=1)
 ev = {}; lock = threading.Lock(); ready = threading.Event(); rid_c = [0]; tok_total = [0]; ncalls = [0]
 def reader():
     for ln in pr.stdout:
@@ -71,7 +71,8 @@ def reader():
         with lock: q = ev.get(m.get("request_id"))
         if q is not None: q.put(m)
 threading.Thread(target=reader, daemon=True).start(); ready.wait(900)
-def gen(prompt, max_new=450, effort="medium"):
+def gen(prompt, max_new=450, effort=None):
+    effort = effort or X.get("EFFORT", "medium")
     """One model call; returns (final_text, generated_tokens)."""
     text = glimmer_chat.render([{"role": "user", "content": prompt}], None, True, reasoning_effort=effort)
     with lock: rid_c[0] += 1; rid = rid_c[0]; ev[rid] = queue.Queue(); sd = SEED * 100003 + rid * 7919

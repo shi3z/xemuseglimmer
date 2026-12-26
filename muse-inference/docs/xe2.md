@@ -691,3 +691,17 @@ Details and raw data: `docs/data/xe2_memory_plan/README.md` (Phases 1-3), `docs/
 * Memory planner: leave-one-out error rms 0.44 GiB, max 1.7 GiB (coarse). Largest verified context: 128K layer-aware DFlash at 23.0 GiB; larger sizes only estimated.
 * Closed-loop agent tasks (official sampling): 15/15 success in all configurations; at 60K the episode median falls 43.5 s -> 12.4 s (plain -> DFlash + layer-aware KV + W4A8).
 * Not done in this round: OOM ladder beyond the existing staged recovery (no graph-cache release, DFlash pause/plain fallback, KV host offload, fault injection), cost-based copy selector validation, draft-latency work, multi-agent KV sharing, 96K/128K closed loop.
+
+## Round 9 (branch `experimental-bline-port`, after Report #8)
+
+Phase-by-phase evidence: `docs/data/xe2_layer_kv/PHASE1_CORRECTNESS.md` (P1), `docs/data/xe2_kv_random/` (1e7 randomized KV checks, 0 violations), `docs/data/xe2_multi_agent/` (P2, P7: `README.md`, `INTELLIGENCE.md`), `docs/data/xe2_closed_loop/` (P3), `docs/data/xe2_oom_ladder/` (P4), `docs/data/xe2_draft_latency/` (P5), `docs/data/xe2_copy_auto/` (P6). Figures: `docs/img/xe2_bline/`.
+
+* **P3, 96K/128K closed loop** (5 task types incl. needle retrieval and 3-fact combination inside the long reference): prob. DFlash + layer-aware KV solved 10/10 at 96K and 5/5 + 3/3 at 128K (peak 22.9 GiB), stock plain decode 5/5 at 96K and 5/5 at 128K. The first 128K DFlash attempt hung for >30 min in its first request and was not reproduced in two later runs (a 403 s first-prompt in one of them; root cause **not identified**; the driver now retries). Not done: 1000-turn soak at 96K/128K (done at 60K), fork to several agents at 96K/128K, contexts beyond 128K.
+* **P4**: compute-buffer release rung + fault injection, byte-identical greedy output after 9/9 injected refusals; not done: dynamic chunk/draft shrink, DFlash pause, host KV offload, finer planner (see `xe2_oom_ladder/README.md`).
+* **P5/P6/P7 are negative results**: propose latency 14.5-15.2 ms (target 8 not reached), cost-based copy selector -9%, multi-agent strategies give speed (batching) but no accuracy gain on this task set.
+
+### Stable-merge candidates (none merged; main untouched)
+1. `CellCache::rewind` window guard (`patches/0018-layer-aware-kv/cell_cache.cpp.rewind_guard.diff`) and the `claim_window_slots` re-evict fix: pure safety checks, covered by the randomized test (needs the layer-aware KV patch set to apply).
+2. `GgmlExecutor` compute-buffer release rung (`patches/0019-oom-recovery/`): only runs on a refused growth; fault-injection verified; default-inert (`KV_FAULT_GROW` unset).
+3. `-prefix_cache_entries 8` guidance for multi-session serving (config, no code).
+Not candidates: copy selector (-9%), SYCL graphs (-20%), anything W4A8, layer-aware KV as a default (needs slots >= sessions x (window+margin+chunk) + checkpoints; an idle session can be invalidated under pressure).
