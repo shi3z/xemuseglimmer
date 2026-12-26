@@ -683,3 +683,11 @@ Settings: 4 column blocks (32 columns) per thread, 256-GRF mode, launches of 512
 Graph: `img/xe2_w4a8/w4a8_vs_fp16_paths.{png,svg}`. Reproduce: `icpx -fsycl -O2 -std=c++17 bench/w4a8_dpas_bench.cpp -I<llama.cpp>/ggml/include -L<ggml-base dir> -lggml-base`, then `W4A8_COLS_PER_LAUNCH=512 w4a8_dpas_bench 1 6656 19968 128,512,1024,2048 4 15 64` (`-DABL_NO_UNPACK` for the ablation); baselines `wide_gemm_bench <backend dir> SYCL1 q4_K 6656 19968 0 128,512,1024,2048` (with `GGML_SYCL_XMX_MAX_COLS=4096` for the fused kernel). Raw data: `data/xe2_w4a8/`.
 
 **Chunk size re-checked after mask-aware attention (measured, plain prefill, warm, 1 run).** 14,478 / 29,719 tokens: chunk 1024: 645 / 572 tok/s; **2048: 679 / 598**; 4096: 691 / 601 (+1.8 % / +0.5 %, +0.7 GiB peak VRAM). The attention change did not move the optimum; 2048 stays the recommendation. Data: `data/xe2_round4/chunk_after_fa_*.jsonl`.
+
+## Round 8 (branch `experimental-bline-port`): layer-aware KV stabilisation, memory planner, closed-loop agent benchmark
+Details and raw data: `docs/data/xe2_memory_plan/README.md` (Phases 1-3), `docs/data/xe2_closed_loop/README.md` (Phase 9), `docs/data/xe2_oom_recovery/README.md` (60K failure root cause).
+* Window-table "executor failed" at 4096 slots: `claim_window_slots` invalidated idle checkpoints without re-running eviction. Fixed (re-evict after each victim; LRU victim). Capacity rule: live ~ window+margin+chunk (2688) and ~2048 more slots per retained checkpoint. 8192 slots still loses the base checkpoint (open).
+* KV correctness vs flat (forced prompts, greedy): mean KL 7.8e-5..8.6e-5, top-1 100% on the 60K chain = the flat-vs-flat FP16 noise floor (7.8e-5). Short-context set: 1 top-1 flip in 116 rows (unattributed).
+* Memory planner: leave-one-out error rms 0.44 GiB, max 1.7 GiB (coarse). Largest verified context: 128K layer-aware DFlash at 23.0 GiB; larger sizes only estimated.
+* Closed-loop agent tasks (official sampling): 15/15 success in all configurations; at 60K the episode median falls 43.5 s -> 12.4 s (plain -> DFlash + layer-aware KV + W4A8).
+* Not done in this round: OOM ladder beyond the existing staged recovery (no graph-cache release, DFlash pause/plain fallback, KV host offload, fault injection), cost-based copy selector validation, draft-latency work, multi-agent KV sharing, 96K/128K closed loop.
