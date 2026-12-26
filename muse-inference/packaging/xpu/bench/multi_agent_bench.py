@@ -21,7 +21,8 @@ env.update({k: v for k, v in X.items() if k.isupper() and k not in ("MODE", "NEW
 sess = int((CTX + 1000) * 1.0) + 2000 + TURNS * (NEW + 400)
 cmd = [R, "-backend", "native", "-backend_dir", BD, "-pte", f"{W}/model/native-int4/model.ptn", "-tokenizer", TOK, "-native_device", "sycl:1", "-max_session_tokens", str(sess), "-max_sessions", str(N + 2),
        "-max_decode_sequences", str(N), "-max_inflight_requests", str(N + 4), "-prefix_cache_entries", "0" if MODE == "independent" else str(X.get("PFX", "4")), "-prefix_checkpoint_prompt_end", "every", "-prefix_capture_slots", "2"]
-if MODE == "independent": cmd = [c for c in cmd if c not in ("-prefix_checkpoint_prompt_end", "every", "-prefix_capture_slots", "2")]
+if MODE == "independent":  # no prefix cache: drop the capture flags as flag+value pairs
+    i = cmd.index("-prefix_checkpoint_prompt_end"); del cmd[i:i + 2]; i = cmd.index("-prefix_capture_slots"); del cmd[i:i + 2]
 if X.get("DFLASH") == "1": cmd += ["-dflash", "-dflash_draft", f"{W}/model/native-int4/dflash2.ptn", "-dflash_n_draft", "7"]
 def vram(pid):
     tot, seen = 0, set()

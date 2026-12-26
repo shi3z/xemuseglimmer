@@ -48,7 +48,11 @@ def t_doc_qa(ws, rnd):
     lines.insert(rnd.randint(50, 350), "NOTE: the staging passphrase is %s (rotate monthly)" % word)
     open(f"{ws}/notes.txt", "w").write("\n".join(lines) + "\n")
     return "What is the staging passphrase? It is written somewhere in notes.txt. Use search, then call finish with the passphrase as the answer.", lambda: word in (answers[-1] if answers else "")
-TASKS = {"bugfix": t_bugfix, "json_edit": t_json_edit, "refactor": t_refactor, "doc_qa": t_doc_qa, "tool_out": t_tool_out}
+_fr = random.Random(20261226); F_CODE, F_MULT, F_ADD = _fr.randint(1000, 9999), _fr.randint(3, 9), _fr.randint(100, 999)
+FACT_A = "NOTE FROM THE ARCHIVE: the vault code of project Orion is %d." % F_CODE; FACT_B = "NOTE FROM THE ARCHIVE: project Orion's vault multiplier is %d." % F_MULT; FACT_C = "NOTE FROM THE ARCHIVE: project Orion's service offset is %d." % F_ADD
+def t_ctx_retrieve(ws, rnd): return "In the reference material of your system prompt there is a note about the vault code of project Orion. What is it? Call finish with the number as the answer (no tools needed).", lambda: str(F_CODE) in (answers[-1] if answers else "")
+def t_ctx_combine(ws, rnd): return "The reference material of your system prompt contains three archive notes about project Orion: the vault code, the vault multiplier and the service offset. Compute vault_code * vault_multiplier + service_offset and call finish with the resulting number as the answer.", lambda: str(F_CODE * F_MULT + F_ADD) in (answers[-1] if answers else "").replace(",", "")
+TASKS = {"bugfix": t_bugfix, "json_edit": t_json_edit, "refactor": t_refactor, "doc_qa": t_doc_qa, "tool_out": t_tool_out, "ctx_retrieve": t_ctx_retrieve, "ctx_combine": t_ctx_combine}
 answers = []
 def tests_pass(ws):
     r = subprocess.run([sys.executable, "-I", "-m", "unittest", "discover", "-s", ws, "-t", ws], capture_output=True, text=True, timeout=30, cwd=ws, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=ws))
@@ -91,7 +95,10 @@ def first_json(t):
     return None
 VALID = {"read_file", "search", "replace", "write_file", "run_tests", "finish"}
 # ---------------------------------------------------------------- reference context
-pool = open(f"{W}/r3/inc/A60k.txt").read(); ref = pool[:max(0, int(ctx_tokens * CPT))]
+pool = open(f"{W}/r3/inc/{'A128k' if ctx_tokens > 58000 else 'A60k'}.txt").read(); ref = pool[:max(0, int(ctx_tokens * CPT))]
+if ctx_tokens >= 8000:  # archive notes at 20% / 55% / 85% depth of the reference text (used by the ctx_* tasks; harmless for the others)
+    for frac, note in ((0.85, FACT_C), (0.55, FACT_B), (0.20, FACT_A)):
+        cut = ref.find("\n", int(len(ref) * frac)); ref = ref[:cut] + "\n" + note + "\n" + ref[cut:]
 SYSTEM = "You are a coding agent working in a small workspace. Solve the task with the tools, one tool call per message, and call finish when you are done.\n\nReference material (not needed for most tasks):\n" + ref
 RENDER = dict(reasoning_effort=extra.get("EFFORT", "medium"))
 def prompt_of(messages, gen=True): return glimmer_chat.render(messages, TOOL_DEFS, add_generation_prompt=gen, **RENDER)
