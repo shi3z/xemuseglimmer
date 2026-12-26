@@ -1,0 +1,26 @@
+--- /data/xe2work/r3/cell_cache.cpp.pre_rewindguard	2026-12-26 09:13:53.645225199 +0000
++++ /data/xe2work/executorch/extension/llm/cache/cell_cache.cpp	2026-12-26 09:13:53.654512314 +0000
+@@ -202,6 +202,23 @@
+       position > pos(seq_id)) {
+     return false;
+   }
++  if (wcap_ > 0 && position < pos(seq_id)) {
++    // Layer-aware layout: the sequence keeps windowed rows only for its last window + margin positions. A rewind further back than the margin
++    // would leave the sliding layers without rows [position - window + 1, position): refuse, so the caller re-prefills instead of attending to
++    // a truncated window (silent KV corruption). Speculative rollbacks (<= draft length + 1) are always inside the margin.
++    const uint64_t b = bit(seq_id);
++    const int lo = std::max(0, position - wwindow_ + 1);
++    int have = 0;
++    for (int j = 0; j < wused_end_; ++j) {
++      if ((wowners_[j] & b) && wpos_[j] >= lo && wpos_[j] < position) {
++        ++have;
++      }
++    }
++    if (have < position - lo) {
++      if (std::getenv("KV_TRACE")) std::fprintf(stderr, "[rewind_refuse] seq %d to %d: holds %d of %d window rows\n", seq_id, position, have, position - lo);
++      return false;
++    }
++  }
+   drop_from(seq_id, position);
+   invalidate_steps();
+   return true;
