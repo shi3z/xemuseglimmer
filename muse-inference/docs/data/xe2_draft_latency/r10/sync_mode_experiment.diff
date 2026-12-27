@@ -1,0 +1,21 @@
+--- /data/xe2work/r3/ggml-sycl.cpp.pre_sync	2026-12-27 13:10:43.674042355 +0000
++++ /data/xe2work/executorch/backends/native/third-party/llama.cpp/ggml/src/ggml-sycl/ggml-sycl.cpp	2026-12-27 13:10:43.684691292 +0000
+@@ -6775,7 +6775,17 @@
+     GGML_SYCL_DEBUG("[SYCL] call %s\n", __func__);
+     ggml_backend_sycl_context * sycl_ctx = (ggml_backend_sycl_context *)backend->context;
+     const queue_ptr stream = sycl_ctx->stream(sycl_ctx->device, 0);
+-    SYCL_CHECK(CHECK_TRY_ERROR((stream)->wait()));
++    // diagnostics / experiment (default off): GGML_SYCL_SYNC_MODE=event waits on one barrier event instead of queue::wait()
++    static const int sync_mode = [] { const char * e = getenv("GGML_SYCL_SYNC_MODE"); return (e && !strcmp(e, "event")) ? 1 : 0; }();
++    static const bool sync_log = getenv("GGML_SYCL_SYNC_LOG") != nullptr;
++    const auto t_s0 = std::chrono::steady_clock::now();
++    if (sync_mode == 1) { SYCL_CHECK(CHECK_TRY_ERROR(stream->ext_oneapi_submit_barrier().wait())); }
++    else { SYCL_CHECK(CHECK_TRY_ERROR((stream)->wait())); }
++    if (sync_log) {
++        static double tot = 0; static long n = 0; static double mx_tot = 0;
++        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_s0).count(); tot += ms; ++n;
++        if (n % 200 == 0) fprintf(stderr, "sync_log: %ld waits, mean %.3f ms\n", n, tot / n);
++    }
+ 
+     GGML_UNUSED(backend);
+ }

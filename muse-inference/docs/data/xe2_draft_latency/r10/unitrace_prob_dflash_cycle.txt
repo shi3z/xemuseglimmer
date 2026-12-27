@@ -1,0 +1,26 @@
+541 bursts; showing the draft burst class breakdown of the last cycles
+DRAFT: span 10.84 ms, device busy 10.18 ms, 442 ops/cycle (8 cycles)
+   mul_mat                       42.0 ops   5.867 ms
+   props_kernel                   5.0 ops   1.587 ms
+   sgemm                         18.0 ops   1.021 ms
+   bin_bcast                    156.0 ops   0.660 ms
+   pad_f32                       20.0 ops   0.297 ms
+   top_k                          5.0 ops   0.193 ms
+   quantize_row                  42.0 ops   0.155 ms
+   cpy                           61.0 ops   0.105 ms
+   rms_norm                      22.0 ops   0.064 ms
+   copy                           6.1 ops   0.060 ms
+   get_rows                      19.0 ops   0.047 ms
+VERIFY: span 50.43 ms, device busy 47.98 ms, 1563 ops/cycle (8 cycles)
+   mul_mat                      365.0 ops  37.122 ms
+   props_kernel                  52.0 ops   7.398 ms
+   quantize_row                 365.0 ops   1.034 ms
+   rms_norm                     314.0 ops   0.887 ms
+   set_rows                     109.0 ops   0.345 ms
+   rope                          78.0 ops   0.264 ms
+   bin_bcast                     55.0 ops   0.251 ms
+   cpy                          104.0 ops   0.242 ms
+   fattn                         52.0 ops   0.211 ms
+   mul                           52.0 ops   0.088 ms
+   copy                          14.0 ops   0.079 ms
+last 8 cycles: wall 74.25 ms/cycle, device busy 60.03 ms/cycle, idle 19.2 %
