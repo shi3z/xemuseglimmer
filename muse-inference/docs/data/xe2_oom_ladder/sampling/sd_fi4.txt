@@ -1,0 +1,16 @@
+[oom_ladder] K/V growth to 402 rows refused (fault injection: K/V growth refused (not enough device memory)): released 485.7 MiB of compute buffers and retrying
+[oom_ladder] growth succeeded after releasing compute buffers; 485.7 MiB re-reserved
+[oom_ladder] K/V growth to 418 rows refused (fault injection: K/V growth refused (not enough device memory)): released 78.1 MiB of compute buffers and retrying
+[oom_ladder] growth succeeded after releasing compute buffers; 78.1 MiB re-reserved
+[oom_ladder] K/V growth to 410 rows refused (fault injection: K/V growth refused (not enough device memory)): released 485.7 MiB of compute buffers and retrying
+[oom_ladder] growth succeeded after releasing compute buffers; 485.7 MiB re-reserved
+[oom_ladder] K/V growth to 426 rows refused (fault injection: K/V growth refused (not enough device memory)): released 78.1 MiB of compute buffers and retrying
+[oom_ladder] growth succeeded after releasing compute buffers; 78.1 MiB re-reserved
+[listtext 1] "The enumerator's generated function names are keyed by the `export_hash`\u000a(previously `export_id`); the manifest `export_hash` now identifies the exported\u000aprogram that generated those names. This is not a cache key.\u000a\u000aWith"
+[list 1] prompt_tokens=3696 prefill_ms=6187.7 completion_tokens=48 decode_ms=1506.8
+[listtext 2] " with ExecuTorch installed\u000ain editable mode.\u000a```\u000a\u000a## Python\u000a\u000a### Partitioner\u000a\u000aThe partitioner partitions model(s) with static shapes and lowerable ops into\u000aone or more ExecuTorch models. The partitioner uses `Torch"
+[list 2] prompt_tokens=7623 prefill_ms=12694.7 completion_tokens=48 decode_ms=1754.0
+[listtext 3] "operators` / `decomposition_table` to keep `aten.avg_pool1d` undecomposed), so the\u000acompiled graph retains the `aten.avg_pool1d` call and the kernel is actually invoked. Then\u000adelete the skip."
+[list 3] prompt_tokens=16167 prefill_ms=30176.9 completion_tokens=48 decode_ms=1176.6
+[listtext 4] " `dim_order` from the tensor descriptors.\u000aOnly linked kernels can accept an operation. Each route calls\u000a`ET_REGISTER_KERNEL` for a kernel named after the selected operator and overload.\u000aSome routes use a named overload: `clone` uses"
+[list 4] prompt_tokens=32454 prefill_ms=67547.6 completion_tokens=48 decode_ms=2516.6

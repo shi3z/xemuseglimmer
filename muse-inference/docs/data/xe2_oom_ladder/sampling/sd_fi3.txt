@@ -1,0 +1,14 @@
+[oom_ladder] K/V growth to 402 rows refused (fault injection: K/V growth refused (not enough device memory)): released 485.7 MiB of compute buffers and retrying
+[oom_ladder] growth succeeded after releasing compute buffers; 485.7 MiB re-reserved
+[oom_ladder] K/V growth to 418 rows refused (fault injection: K/V growth refused (not enough device memory)): released 78.1 MiB of compute buffers and retrying
+[oom_ladder] growth succeeded after releasing compute buffers; 78.1 MiB re-reserved
+[oom_ladder] K/V growth to 410 rows refused (fault injection: K/V growth refused (not enough device memory)): released 485.7 MiB of compute buffers and retrying
+[oom_ladder] growth succeeded after releasing compute buffers; 485.7 MiB re-reserved
+[listtext 1] "The `input_enumerations` option is a deprecated alias of the\u000apartitioner's `input_enumerations` argument.\u000a\u000a### Image values\u000a\u000aImage values are `torch.Tensor` subclasses used by Core AI to represent image\u000aand video data"
+[list 1] prompt_tokens=3696 prefill_ms=6170.6 completion_tokens=48 decode_ms=1313.3
+[listtext 2] " where ExecuTorch installed\u000ain editable mode, and CMake's `PYTHONPATH` must include the repo root. A\u000apersistent `coreai_bridge_test_support` Python package with `backends/apple/coreai`\u000aon the PATH enables model"
+[list 2] prompt_tokens=7623 prefill_ms=12662.6 completion_tokens=48 decode_ms=1609.9
+[listtext 3] "aten_ops` / `preserved_aten_ops`) or under a custom decomposition table that keeps\u000a`aten.avg_pool1d`, so the runtime reaches the `avg_pool1d` kernel. Add a check that the\u000a`.pte"
+[list 3] prompt_tokens=16167 prefill_ms=30142.8 completion_tokens=48 decode_ms=1177.8
+[listtext 4] " rank only, and do not interpret quantization metadata. The route table covers the\u000alinked kernel set; factory kernels stack a subset of their inputs\u000abecause the kernels read dtype and  rank only, and do not interpret quantization metadata. The route"
+[list 4] prompt_tokens=32454 prefill_ms=67505.0 completion_tokens=48 decode_ms=1451.0
