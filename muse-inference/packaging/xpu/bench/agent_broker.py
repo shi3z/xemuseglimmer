@@ -53,7 +53,7 @@ class PrefixBroker:
         r = self.w.generate(sid, prefix, 1, seed=7); self.stats["seeds"] += 1; self.stats["seed_prefill_tokens"] += r["done"].get("prefilled_prompt_tokens", 0) or 0; e["ready"].set(); return e
     def submit(self, agent_id, prompt, max_new, seed=1, parent=None):
         """Run one agent request. Returns the worker result dict plus broker timing."""
-        t_arr = time.time()
+        t_arr = time.time(); m = None
         if self.sf:
             with self.lk: self.arrivals.append((t_arr, prompt))
             time.sleep(self.window)                       # let simultaneous arrivals register
