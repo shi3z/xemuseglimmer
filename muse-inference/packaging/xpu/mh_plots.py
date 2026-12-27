@@ -35,7 +35,7 @@ for key, xl, fn in (("tokens", "generated tokens per problem (mean)", "agent_int
     keyf = {"tokens": lambda r: r["tokens"], "wall": lambda r: r["wall_s"], "cost": COST}[key]; allc = [keyf(by[m][k]) for m in ms for k in common]; grid = np.geomspace(max(1, min(allc)), max(allc), 40)
     for m in ms: ax[1].plot(grid, [100 * np.mean([by[m][k]["correct"] and keyf(by[m][k]) <= B for k in common]) for B in grid], color=col[m], label=m)
     ax[1].set_xscale("log"); ax[1].set_xlabel("per-problem budget cap (a problem counts only if finished within the cap)"); ax[1].set_ylabel("accuracy under cap, %"); ax[1].set_ylim(0, 100); ax[1].set_title("accuracy at equal budget cap", fontsize=9)
-    fig.suptitle(f"Agent intelligence vs {key} budget: {len(common)} hard problems, 1 seed, official sampling (pilot: wide intervals)", fontsize=9); fig.tight_layout(); [fig.savefig(f"{IMG}/{fn}_{TAG}.{e}", dpi=140) for e in ("png", "svg")]; plt.close(fig)
+    fig.suptitle(f"Agent intelligence vs {key} budget: {len(common)} problem-seed pairs ({len({k[3] for k in common})} seed(s) x 24 problems), official sampling (pilot: wide intervals)", fontsize=9); fig.tight_layout(); [fig.savefig(f"{IMG}/{fn}_{TAG}.{e}", dpi=140) for e in ("png", "svg")]; plt.close(fig)
 # accuracy vs difficulty: tune split single agent (all levels) and final split by method
 fig, ax = plt.subplots(1, 2, figsize=(13, 4.8)); cats = sorted({r["cat"] for r in tune})
 for c in cats:
