@@ -1,0 +1,40 @@
+# Design: KV sharing — runtime responsibilities vs PrefixBroker (written Round 11, 2026-12-28)
+
+Honest note on ordering: the first runtime piece (patch 0020, single-flight gate) was implemented *before* this document. The document fixes the boundary for the remaining items; nothing below that is marked "NOT done" exists yet.
+
+## 1. Boundary
+| Concern | Owner | Why |
+|---|---|---|
+| Which agents share which prefix (group/hierarchy semantics, "this is the document root") | **PrefixBroker / agent framework** (`bench/agent_broker.py`, bench dir only) | Only the application knows the task tree. The runtime sees token ids only. |
+| Ordering/hinting: send owner first, fork children after, choose group sizes | PrefixBroker | Optional optimisation; correctness never depends on it. |
+| Detecting a common prefix between concurrent requests, parking duplicates, releasing on publication | **Runtime** (`serving_runtime.cpp`, patch 0020) | Needs the real cache state (what is published/in-flight) and cancel/timeout/OOM events; a wrapper cannot see these without races. |
+| Ownership transfer when an owner is cancelled/fails; timeouts | Runtime | Same: depends on request lifecycle. |
+| Prefix checkpoint capture lanes (`-prefix_capture_slots`) | Runtime (config) | VRAM-bound resource. |
+| Block ownership/refcount, copy-on-write, reclaim on cancel | Runtime/CellCache | Memory safety must not depend on callers. |
+| VRAM-aware admission (how many sessions/forks fit) | Runtime | Needs live VRAM/OOM ladder state. |
+| Per-agent budgets, stop/fork policy (adaptive intelligence) | Framework | Task semantics. |
+
+Rule: the runtime must be *correct without a broker* (a request with a shared prefix is still served, just without the wait), and the broker must be *correct without the runtime feature* (it falls back to client-side serialisation, as in Round 10). The broker may pass a hint only through ordinary request fields; no private side channel.
+
+## 2. Status (single source: STATUS_MATRIX_round10.md)
+| Item | State |
+|---|---|
+| single-flight gate, ownership transfer, timeout | implemented, default-off, branch `experimental-bline-port`, 1-run measurements, 8 agents 215→30.7 s, hierarchical 12 agents 378→37.7 s |
+| owner cancel / timeout tests | done (greedy; 1 near-tie follower differs, not verified with logits) |
+| owner OOM during prefill, owner failure after publication, fork failure | NOT tested |
+| block refcount / CoW | NOT done. Current design is an owner bitset in the layer-aware window table; refcounts are required only if two live sessions may *write* the same block, which the present append-only prefix checkpoints avoid. Decide with a test before building. |
+| VRAM-aware admission | NOT done |
+| dynamic fork API (fork a live session mid-decode) | NOT done; today a fork = new request with the parent's prompt hitting the prefix cache |
+| agent-local sliding KV | layer-aware layout exists (opt-in, patch 0018); not tied to forks |
+| host KV offload | NOT done |
+
+## 3. Failure invariants to test (each as an injected-fault test)
+1. Owner cancelled before publication → exactly one waiter becomes owner; others complete (done).
+2. Owner times out → waiters proceed alone (done).
+3. Owner OOM in prefill → OOM ladder runs, owner either completes or fails; waiters never hang beyond timeout.
+4. Owner fails after publication → published checkpoint stays valid for waiters already released.
+5. Waiter cancelled while parked → no leak, no wake-up of others.
+6. After every scenario: VRAM returns to baseline, session table empty, greedy output equals feature-off output (near-tie divergences reported separately, with logits).
+
+## 4. Measurement protocol
+Cold cache each run, same prompts, `-prefix_capture_slots` ≥ concurrent owners, report prefilled tokens vs ideal, wall time, peak VRAM, ≥3 repeats before any claim (current numbers are 1 run).
