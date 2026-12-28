@@ -1,0 +1,10 @@
+T1p-flat(baseline) ae2d5de5e4f9 turns=3 ladder=0
+T1p-ring(candidate) 4641cace53ca turns=3 ladder=0
+T1d-flat(baseline) 4641cace53ca turns=3 ladder=0
+T1d-ring(candidate) 4641cace53ca turns=3 ladder=0
+T2p-nofault(baseline) ae2d5de5e4f9 turns=3 ladder=0
+T2p-fault2 ae2d5de5e4f9 turns=3 ladder=2
+T2p-fault4 ae2d5de5e4f9 turns=3 ladder=4
+T2d-nofault(baseline) 4641cace53ca turns=3 ladder=0
+T2d-fault3 4641cace53ca turns=3 ladder=3
+T3 identical [True, True, True] reused(cache8) [0, 5620, 5620] reused(cache0) [0, 0, 0]
