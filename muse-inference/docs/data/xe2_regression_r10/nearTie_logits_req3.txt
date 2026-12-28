@@ -1,0 +1,13 @@
+rows (req 3): plain-flat 48, plain-ring 48
+first divergence: input position 32464 (predicts 32465); steps before it in common: 11
+before divergence (identical contexts, 11 rows): flat-vs-ring KL mean 2.29e-04 max 5.96e-04, max|dlogit| mean 0.2291 max 0.3034
+plain-flat   cand0 top4 ids [24105, 373, 1437, 13308] logits [18.1131, 18.1085, 17.0075, 16.7464]  margin top1-top2 0.0046
+plain-ring   cand0 top4 ids [373, 24105, 1437, 13308] logits [18.1282, 18.1147, 16.9828, 16.7704]  margin top1-top2 0.0135
+dflash-flat  cand0 top4 ids [2991, 29733, 7343, 1043] logits [15.9242, 15.4068, 13.9676, 13.6058]  margin top1-top2 0.5175
+dflash-flat  cand1 top4 ids [58085, 6200, 4569, 17308] logits [18.2122, 17.3956, 17.3391, 16.4673]  margin top1-top2 0.8166
+dflash-flat  cand2 top4 ids [373, 24105, 1437, 13308] logits [18.1243, 18.1042, 16.9868, 16.7562]  margin top1-top2 0.0201
+dflash-ring  cand0 top4 ids [2991, 29733, 7343, 1043] logits [15.9382, 15.4427, 14.0132, 13.5643]  margin top1-top2 0.4955
+dflash-ring  cand1 top4 ids [58085, 6200, 4569, 17308] logits [18.2178, 17.395, 17.3475, 16.5091]  margin top1-top2 0.8227
+dflash-ring  cand2 top4 ids [373, 24105, 1437, 13308] logits [18.1502, 18.1161, 16.9794, 16.7374]  margin top1-top2 0.0342
+flat-vs-ring at the divergence row: |dlogit| on the two contested tokens: [0.0016, 0.0197] ; max|dlogit| over vocab 0.1753
+typical flat-vs-ring |dlogit| before divergence (mean of per-row max): 0.2291
