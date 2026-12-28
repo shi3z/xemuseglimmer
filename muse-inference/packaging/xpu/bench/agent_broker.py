@@ -19,9 +19,9 @@ class Worker:
             if m.get("ready"): self.ready.set(); continue
             with self.lock: q = self.ev.get(m.get("request_id"))
             if q is not None: q.put((time.time(), m))
-    def generate(self, session_id, prompt, max_new, seed=1, stop=None, close=True):
+    def generate(self, session_id, prompt, max_new, seed=1, stop=None, close=True, temperature=1.0, top_p=0.95, top_k=64):
         with self.lock: self.rid += 1; rid = self.rid; self.ev[rid] = queue.Queue()
-        t0 = time.time(); self.pr.stdin.write(json.dumps(dict(op="generate", request_id=rid, session_id=session_id, prompt=prompt, max_new_tokens=max_new, temperature=1.0, top_p=0.95, top_k=64, seed=seed, stop=stop or ["<|eot|>"])) + "\n"); self.pr.stdin.flush()
+        t0 = time.time(); self.pr.stdin.write(json.dumps(dict(op="generate", request_id=rid, session_id=session_id, prompt=prompt, max_new_tokens=max_new, temperature=temperature, top_p=top_p, top_k=top_k, seed=seed, stop=stop or ["<|eot|>"])) + "\n"); self.pr.stdin.flush()
         toks, t_first, done = [], None, {}
         while True:
             t, m = self.ev[rid].get(timeout=3600)
