@@ -1,0 +1,35 @@
+--- /data/xe2work/r3/runner.cpp.orig	2026-12-25 22:22:40.890966569 +0000
++++ /data/xe2work/executorch/extension/llm/batching/runner.cpp	2026-12-25 22:22:40.906860255 +0000
+@@ -324,8 +324,13 @@
+   EngineMetrics metrics() const {
+     return metrics_;
+   }
++  // Steps the executor refused for lack of device memory (readable from any thread while the engine runs).
++  std::uint64_t memory_refusals() const {
++    return memory_refusals_.load(std::memory_order_relaxed);
++  }
+ 
+  private:
++  std::atomic<std::uint64_t> memory_refusals_{0};
+   enum class Lifecycle { Running, Stopping, Stopped };
+ 
+   // Runtime state for the one generation currently active on a session.
+@@ -704,6 +709,10 @@
+   return impl_->metrics();
+ }
+ 
++std::uint64_t Runner::memory_refusals() const {
++  return impl_->memory_refusals();
++}
++
+ std::future<std::optional<Session>> Runner::open_session_async() {
+   return impl_->open_session_async();
+ }
+@@ -1270,6 +1279,7 @@
+     return true; // discard an in-flight result after the stop boundary
+   }
+   if (!ok && out.refused) {
++    memory_refusals_.fetch_add(1, std::memory_order_relaxed);
+     // Nothing ran, so the sessions keep their committed state.
+     std::unordered_set<SessionId> refused_sessions;
+     for (const Input& in : batch.inputs) {

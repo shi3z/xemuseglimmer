@@ -1,0 +1,60 @@
+{
+ "identical_text": [
+  true,
+  true,
+  true
+ ],
+ "reused_tokens_cache8": [
+  0,
+  5620,
+  5620
+ ],
+ "reused_tokens_cache0": [
+  0,
+  0,
+  0
+ ],
+ "texts_nonempty": true,
+ "detail": {
+  "0": [
+   {
+    "text": "<|eom|><|start|>assistant to=self<|message|>We need to list three facts stated in the text above. The text is huge. Need pick three facts. Probably any three facts stated. Must ensure they are accurate per",
+    "prompt": 5629,
+    "reused": 0,
+    "prefilled": 5629
+   },
+   {
+    "text": " Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first?",
+    "prompt": 5628,
+    "reused": 0,
+    "prefilled": 5628
+   },
+   {
+    "text": "<|eom|><|start|>assistant to=self<|message|>We need to summarize text in one sentence. The text is huge about Core AI backend. Need one sentence summary.\n\nProbably: The Core AI ExecuTorch backend is an",
+    "prompt": 5629,
+    "reused": 0,
+    "prefilled": 5629
+   }
+  ],
+  "8": [
+   {
+    "text": "<|eom|><|start|>assistant to=self<|message|>We need to list three facts stated in the text above. The text is huge. Need pick three facts. Probably any three facts stated. Must ensure they are accurate per",
+    "prompt": 5629,
+    "reused": 0,
+    "prefilled": 5629
+   },
+   {
+    "text": " Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first?",
+    "prompt": 5628,
+    "reused": 5620,
+    "prefilled": 8
+   },
+   {
+    "text": "<|eom|><|start|>assistant to=self<|message|>We need to summarize text in one sentence. The text is huge about Core AI backend. Need one sentence summary.\n\nProbably: The Core AI ExecuTorch backend is an",
+    "prompt": 5629,
+    "reused": 5620,
+    "prefilled": 9
+   }
+  ]
+ }
+}

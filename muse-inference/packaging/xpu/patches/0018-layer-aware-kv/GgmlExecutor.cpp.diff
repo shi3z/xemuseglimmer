@@ -1,0 +1,12 @@
+--- /data/xe2work/r3/GgmlExecutor.cpp.orig	2026-12-25 16:10:16.933164239 +0000
++++ /data/xe2work/executorch/backends/native/runtime/engine/ggml/GgmlExecutor.cpp	2026-12-25 16:10:51.113000703 +0000
+@@ -3264,7 +3264,8 @@
+             "ggml: the cell cache refused the step: declare it first, with "
+             "positions continuing each sequence and room in the pool");
+       }
+-      step.rows = placed->read_len;
++      // The global extent (layer 0 may be windowed, whose read_len is its own small table).
++      step.rows = kv_cache_.cells->used_end();
+       return step;
+     }
+     step.rows = checked_sequence_step(step.positions);

@@ -1,0 +1,8 @@
+[listtext 1] "Note that the partitioner API receives only one `partition` (the current method's\u000apartition), so a partitioner shared across methods cannot tell which method is\u000athey only apply to that method.\u000a\u000aIn a multifunction model, enumerate a"
+[list 1] prompt_tokens=3696 prefill_ms=6191.5 completion_tokens=48 decode_ms=1443.2
+[listtext 2] " where ExecuTorch is\u000ainstalled in editable mode (Python 3.12), as the test build generates export\u000afixtures with it.\u000a\u000aThe bridge's `init` methods use `@autoreleasepool` blocks, while the C++ caller"
+[list 2] prompt_tokens=7623 prefill_ms=12693.7 completion_tokens=48 decode_ms=1609.9
+[listtext 3] "aten_ops` or a decomposition table that keeps `aten.avg_pool1d`), then add a\u000asanity check that the `aten.avg_pool1d` kernel runs — mirroring the CortexMQuantizer\u000a`assert_kernel_present`"
+[list 3] prompt_tokens=16167 prefill_ms=30183.8 completion_tokens=48 decode_ms=1449.2
+[listtext 4] "64-bit scalars directly from stack slots, and\u000ascalar inputs are converted into ET Tensor objects before registration.\u000aRegistered `native_call_*` events follow the tracer's profiling level at\u000aexecution; the CPU delegate's per-step event remains present at"
+[list 4] prompt_tokens=32454 prefill_ms=67516.9 completion_tokens=48 decode_ms=2986.8

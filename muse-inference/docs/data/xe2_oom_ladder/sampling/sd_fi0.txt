@@ -1,0 +1,8 @@
+[listtext 1] "All delegates share the cache entry; the export-time digest of the converted\u000amanifest covers every function, so a re-export with a different enumeration set\u000adoes not load the stale specialized model.\u000a\u000a### Multi-function and enumerated-function naming\u000a\u000aEvery Core"
+[list 1] prompt_tokens=3696 prefill_ms=6151.0 completion_tokens=48 decode_ms=1690.9
+[listtext 2] " that has `TARGETS` in\u000a`pythonpath` to resolve `EXECUTORCH_COREAI_MANIFEST`; when absent, the\u000a`coreai_runtime_test` fixture build falls back to a placeholder manifest.\u000a\u000a## SDK Bridge Swift sources\u000a\u000a"
+[list 2] prompt_tokens=7623 prefill_ms=12625.0 completion_tokens=48 decode_ms=1754.5
+[listtext 3] "aten_op_names` / equivalent), preserving `aten.avg_pool1d` in the graph. Export\u000athen verifies the pack's `avg_pool1d` kernel is registered before the firmware run.\u000a\u000a**Effort:** small.\u000a\u000a---\u000a\u000a##"
+[list 3] prompt_tokens=16167 prefill_ms=30077.4 completion_tokens=48 decode_ms=1698.8
+[listtext 4] "32-bit size fields before scalar inputs,\u000ainstead of interpreting the tensor stack first.\u000a\u000aThe current routes include:\u000a\u000a- Unary: `abs`, `abs.out`, `neg`, `neg.out`, `sin`, `sin.out`, `cos"
+[list 4] prompt_tokens=32454 prefill_ms=67209.0 completion_tokens=48 decode_ms=1921.5

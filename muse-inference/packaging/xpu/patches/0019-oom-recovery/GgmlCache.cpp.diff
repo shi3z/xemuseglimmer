@@ -1,0 +1,71 @@
+--- /data/xe2work/r3/GgmlCache.cpp.pre_oom	2026-12-25 23:09:01.996665000 +0000
++++ /data/xe2work/executorch/backends/native/runtime/engine/ggml/GgmlCache.cpp	2026-12-25 23:09:02.006347171 +0000
+@@ -524,6 +524,21 @@
+   while (target < rows) {
+     target = (pow2 || target < 8192) ? target * 2 : ((target * 5 / 4 + 1023) / 1024) * 1024;
+   }
++  // KV_PREALLOC_ROWS=<n> (set by KV_PREALLOC=auto from the session limit): the first allocation takes n rows at once when the free-memory
++  // budget allows it, so the cache never has to be re-allocated (and never needs a transient old+new copy) while it grows to n.
++  if (!storage_) {
++    if (const char* pre = std::getenv("KV_PREALLOC_ROWS"); pre != nullptr && std::atoll(pre) > target) {
++      const int64_t want_rows = std::min<int64_t>(std::atoll(pre), capacity_);
++      std::shared_ptr<Storage> big = describe(static_cast<int>(want_rows));
++      const std::optional<size_t> fr = gpu_free_bytes(backend);
++      const size_t need = allocation_bytes(big->context.get(), buffer_type);
++      if (!fr || *fr > need + limit.headroom_bytes) {
++        target = want_rows;
++      } else if (std::getenv("KV_TRACE")) {
++        std::fprintf(stderr, "[kv_trace] preallocation of %lld rows (%.1f MiB) does not fit in %.1f MiB free; growing on demand\n", static_cast<long long>(want_rows), need / 1048576.0, *fr / 1048576.0);
++      }
++    }
++  }
+   std::shared_ptr<Storage> next =
+       describe(static_cast<int>(std::min<int64_t>(target, capacity_)));
+   const bool kv_trace = std::getenv("KV_TRACE") != nullptr;
+@@ -543,7 +558,19 @@
+     } catch (const ResourceExhausted& e) {
+       if (kv_trace) std::fprintf(stderr, "[kv_trace] direct growth does not fit (%s); staging through host memory\n", e.what());
+       const size_t old_bytes = allocation_bytes(storage_->context.get(), buffer_type);
+-      next = fit_growth(backend, buffer_type, rows, std::move(next_copy), limit, old_bytes);
++      try {
++        next = fit_growth(backend, buffer_type, rows, next_copy, limit, old_bytes);
++      } catch (const ResourceExhausted& e2) {
++        // The budget (compute-buffer peak + slack) is a safety margin, not an allocator limit: retry the staged growth with a minimal
++        // margin before refusing the step (KV_MIN_HEADROOM_MB, default 64). A failed allocation below restores the old storage.
++        static const size_t min_headroom = [] { const char* e = std::getenv("KV_MIN_HEADROOM_MB"); return (e ? static_cast<size_t>(std::atoll(e)) : size_t{64}) << 20; }();
++        if (limit.headroom_bytes <= min_headroom) throw;
++        if (kv_trace) std::fprintf(stderr, "[kv_trace] staged growth refused by the budget (%s); retrying with %zu MiB headroom\n", e2.what(), min_headroom >> 20);
++        GgmlKvGrowthLimit tight = limit;
++        tight.headroom_bytes = min_headroom;
++        next = fit_growth(backend, buffer_type, rows, std::move(next_copy), tight, old_bytes);
++        ++tight_growths_;
++      }
+       staged = true;
+     }
+   }
+@@ -559,6 +586,25 @@
+   next->buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(
+       next->context.get(), buffer_type));
+   if (!next->buffer) {
++    if (staged) {
++      // The old storage was released to make room; put it back from the host copy so the cache stays valid and the step is refused cleanly.
++      const_cast<Storage&>(*storage_).buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(storage_->context.get(), buffer_type));
++      if (storage_->buffer) {
++        ggml_backend_buffer_clear(storage_->buffer.get(), 0);
++        size_t idx = 0;
++        for (const auto& layer : storage_->layers) {
++          for (ggml_tensor* t : {layer.k, layer.v}) {
++            ggml_backend_tensor_set(t, staged_rows[idx].data(), 0, staged_rows[idx].size());
++            ++idx;
++          }
++        }
++        for (Binding* binding : bindings_) {
++          binding->invalidate_kv_storage();
++        }
++        throw ResourceExhausted("ggml cache: failed to allocate K/V storage of " + std::to_string(next->rows) + " rows (old storage restored)");
++      }
++      throw std::runtime_error("ggml cache: K/V storage lost while growing (device memory exhausted)");
++    }
+     throw ResourceExhausted(
+         "ggml cache: failed to allocate K/V storage of " +
+         std::to_string(next->rows) + " rows");

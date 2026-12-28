@@ -1,0 +1,8 @@
+[listtext 1] "The suffix `<key>` is the dim's runtime symbol, e.g. `main_s31_4` (see below).\u000a\u000aThe exported model must not use a dynamic dim on the same dimension in more than\u000aone input, because the"
+[list 1] prompt_tokens=3696 prefill_ms=6178.1 completion_tokens=48 decode_ms=1246.8
+[listtext 2] " with `executorch` and\u000a`torch` installed.\u000a\u000a## Testing and Diagnostics\u000a\u000a### Automated Testing\u000a\u000a- **Test suite:** `pytest backends/apple/coreai` (from repo root), including\u000a  mocked and real-toolchain tests.\u000a"
+[list 2] prompt_tokens=7623 prefill_ms=12676.3 completion_tokens=48 decode_ms=1472.8
+[listtext 3] "operators` API), so `aten.avg_pool1d` survives into the `.pte`. The pack ships the\u000a`avg_pool2d` kernel regardless, but this makes `avg_pool1d` itself directly exercised.\u000a\u000a**Eff"
+[list 3] prompt_tokens=16167 prefill_ms=30102.2 completion_tokens=48 decode_ms=1348.6
+[listtext 4] " `scalar_type` metadata from the boxed\u000atensors they stack, and Reference declares no scratch for them. Adding a\u000aroute with a temporary allocator requires declaring that storage and an\u000ainstruction-local allocator.\u000a\u000a## Provider contract\u000a\u000a```cpp\u000a"
+[list 4] prompt_tokens=32454 prefill_ms=67102.0 completion_tokens=48 decode_ms=2392.5

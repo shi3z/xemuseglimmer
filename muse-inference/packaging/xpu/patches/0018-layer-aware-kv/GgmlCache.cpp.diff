@@ -1,0 +1,76 @@
+--- /data/xe2work/r3/GgmlCache.cpp.orig	2026-12-25 16:10:16.932262421 +0000
++++ /data/xe2work/executorch/backends/native/runtime/engine/ggml/GgmlCache.cpp	2026-12-25 16:17:11.264874732 +0000
+@@ -137,6 +137,45 @@
+   return out;
+ }
+ 
++// Layer-aware KV for the batched cell cache (opt-in, env KV_WIN_SLOTS=<rows>): windowed layers get a fixed table of that many rows
++// instead of one row per cell. Returns the per-layer ring rows (all 0 = the flat layout).
++int window_slots_config() {
++  const char* e = std::getenv("KV_WIN_SLOTS");
++  return e != nullptr ? std::atoi(e) : 0;
++}
++int window_margin_config() {
++  const char* e = std::getenv("KV_WIN_MARGIN");
++  return e != nullptr ? std::atoi(e) : 128;
++}
++std::vector<int> cell_ring_rows(
++    const cache::CacheGeometry& geometry,
++    const cache::CacheConfig& cfg) {
++  std::vector<int> out(geometry.layers.size(), 0);
++  const int slots = window_slots_config();
++  if (slots <= 0) {
++    return out;
++  }
++  int window = 0;
++  for (const cache::LayerGeometry& layer : geometry.layers) {
++    if (layer.policy.kind == cache::LayerPolicy::Kind::Ring) {
++      if (window > 0 && layer.policy.window != window) {
++        return std::vector<int>(geometry.layers.size(), 0);
++      }
++      window = layer.policy.window;
++    }
++  }
++  if (window == 0 || slots < window + window_margin_config() + 1 ||
++      slots >= cfg.capacity) {
++    return out;
++  }
++  for (size_t i = 0; i < out.size(); ++i) {
++    if (geometry.layers[i].policy.kind == cache::LayerPolicy::Kind::Ring) {
++      out[i] = slots;
++    }
++  }
++  return out;
++}
++
+ } // namespace
+ 
+ GgmlKvPool::GgmlKvPool(
+@@ -573,13 +612,26 @@
+           layer_types(geometry, cfg),
+           cfg.initial_capacity,
+           cfg.capacity,
+-          std::vector<int>(geometry.layers.size(), 0)),
++          cell_ring_rows(geometry, cfg)),
+       block_queries_(geometry.dflash_block_size.has_value()) {
++  const std::vector<int> rings = cell_ring_rows(geometry, cfg);
++  if (std::any_of(rings.begin(), rings.end(), [](int r) { return r > 0; })) {
++    if (!enable_window_table(window_slots_config(), window_margin_config())) {
++      throw std::invalid_argument("ggml cache: layer-aware KV needs one window size");
++    }
++    std::fprintf(stderr, "[kv_layer_aware] windowed layers use %d slots (margin %d)\n", window_slots_config(), window_margin_config());
++  }
+   if (block_queries_) {
+     mask_query_rows_only();
+   }
+ }
+ 
++GgmlCellCache::~GgmlCellCache() {
++  if (std::getenv("KV_TRACE") != nullptr) {
++    std::fprintf(stderr, "[kv_active] peak global cells %d, peak windowed slots in use %d of %d\n", peak_used_end(), peak_window_used(), window_slots());
++  }
++}
++
+ void* GgmlCellCache::face(cache::FaceId id) {
+   return cache::expose<cache::BatchControl, cache::CellStepper, GgmlCellCache>(
+       this, id);

@@ -1,0 +1,7 @@
+The runtime binds every enumerated function of the delegate and selects by exact
+shape match; inputs matching none of them fail with `InvalidArgument` without
+running.
+
+### Runtime options
+
+The `coreai_*` runtime options are set on the

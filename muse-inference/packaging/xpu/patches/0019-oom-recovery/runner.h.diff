@@ -1,0 +1,11 @@
+--- /data/xe2work/r3/runner.h.orig	2026-12-25 22:22:40.891917532 +0000
++++ /data/xe2work/executorch/extension/llm/batching/runner.h	2026-12-25 22:22:40.907020140 +0000
+@@ -334,6 +334,8 @@
+   // engine thread's, so joining it is what makes them stable and visible. A
+   // call before then returns a torn snapshot.
+   EngineMetrics metrics() const;
++  // Number of steps refused for lack of device memory so far; safe to poll while running.
++  std::uint64_t memory_refusals() const;
+ 
+  private:
+   std::shared_ptr<RunnerImpl> impl_;
