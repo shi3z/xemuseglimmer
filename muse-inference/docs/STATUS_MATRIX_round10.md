@@ -24,7 +24,7 @@ Common protocol (applies to every row; fixed before further runs): Muse-Glimmer-
 1. rewind guard (cell_cache) - regression test first
 2. compute-buffer release rung of the OOM ladder - regression test first
 3. `-prefix_cache_entries 8` config - regression test first
-Stay default-off / not merged: layer-aware KV as default, W4A8, cost-based copy selector, SYCL graph, the GGML_SYCL_SYNC_MODE experiment, PrefixBroker (bench tooling).
+Stay default-off / not merged: layer-aware KV as default, W4A8, cost-based copy selector, SYCL graph, the GGML_SYCL_SYNC_MODE experiment, PrefixBroker is present only as a benchmark helper (`packaging/xpu/bench/agent_broker.py`, used by pfx_regress.py), not as engine code.
 
 ## Failure classification rule for the regression run (both baseline main and candidate)
 For each failing case record: arm (baseline / candidate), phase, and class = environment (OOM from other process, driver/L0 error, rate limit, disk) vs implementation (output differs from baseline, hang, crash reproducible). Environment failures are rerun once; implementation failures block the merge.
