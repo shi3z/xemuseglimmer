@@ -1,0 +1,68 @@
+{
+ "reference_nonempty": true,
+ "normal": {
+  "wall_s": 16.2,
+  "identical": [
+   true,
+   true,
+   true,
+   true
+  ],
+  "reused": [
+   0,
+   6501,
+   6501,
+   6501
+  ]
+ },
+ "owner_cancel": {
+  "wall_s": 15.0,
+  "owner_done": "{'cancelled': True, 'completion_tokens': 0, 'decode_ms': 0.0, 'decode_tok_s': 0.0, 'done': True, 'finish_reason': 'stop'",
+  "followers_identical": [
+   true,
+   true,
+   false
+  ],
+  "reused": [
+   0,
+   6501,
+   6501
+  ]
+ },
+ "timeout": {
+  "wall_s": 62.9,
+  "identical": [
+   true,
+   true,
+   true,
+   true
+  ],
+  "reused": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "normal_log_counts": {
+  "own": 1,
+  "park": 3,
+  "release": 3,
+  "transfer": 0,
+  "timeout": 0
+ },
+ "cancel_log_counts": {
+  "own": 2,
+  "park": 5,
+  "release": 2,
+  "transfer": 3,
+  "timeout": 0
+ },
+ "timeout_log_counts": {
+  "own": 1,
+  "park": 3,
+  "release": 0,
+  "transfer": 0,
+  "timeout": 3
+ }
+}

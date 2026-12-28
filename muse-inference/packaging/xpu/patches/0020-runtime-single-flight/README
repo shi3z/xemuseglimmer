@@ -1,0 +1,3 @@
+Runtime-native single-flight prefill gate in ServingRuntime (extension/llm/serving/serving_runtime.cpp). Apply serving_runtime.cpp.diff to the ExecuTorch checkout.
+Default OFF. Enable with env SERVING_SF_TOKENS=<min shared tokens, e.g. 1000>; SERVING_SF_TIMEOUT_MS (default 600000); SERVING_SF_LOG=1 prints park/own/release/transfer/timeout events.
+Needs -prefix_cache_entries >0 with -prefix_checkpoint_prompt_end every and -prefix_capture_slots >= number of concurrent prefix owners (with fewer slots followers wait until the owner finishes, then re-gate).

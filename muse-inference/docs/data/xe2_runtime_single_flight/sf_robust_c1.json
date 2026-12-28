@@ -1,0 +1,38 @@
+{
+ "reference_nonempty": true,
+ "texts_cancel": {
+  "1": [
+   " Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first?",
+   " Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first? Which person or place is mentioned first?"
+  ],
+  "2": [
+   "<|eom|><|start|>assistant to=self<|message|>We need to summarize text in one sentence. The text is huge about Core AI backend. Need one sentence summary.\n\nProbably: The Core AI ExecuTorch backend is an",
+   "<|eom|><|start|>assistant to=self<|message|>We need to summarize text in one sentence. The text is huge about Core AI backend. Need one sentence summary.\n\nProbably: The Core AI ExecuTorch backend is an"
+  ],
+  "3": [
+   "<|eom|><|start|>assistant to=self<|message|>We need to answer: Name one tool mentioned.\n\nWe have huge context. Need to find a tool mentioned. Probably many tools: pytest, lintrunner, xcrun",
+   "<|eom|><|start|>assistant to=self<|message|>We need to answer: Name one tool mentioned.\n\nWe have huge context. Probably need to find a tool mentioned. Many tools: pytest, lintrunner, xcrun"
+  ]
+ },
+ "owner_cancel": {
+  "wall_s": 15.0,
+  "owner_done": "{'cancelled': True, 'completion_tokens': 0, 'decode_ms': 0.0, 'decode_tok_s': 0.0, 'done': True, 'finish_reason': 'stop'",
+  "followers_identical": [
+   true,
+   true,
+   false
+  ],
+  "reused": [
+   0,
+   6501,
+   6501
+  ]
+ },
+ "cancel_log_counts": {
+  "own": 2,
+  "park": 5,
+  "release": 2,
+  "transfer": 3,
+  "timeout": 0
+ }
+}

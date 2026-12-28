@@ -1,0 +1,13 @@
+# Runtime-native single-flight prefill + hierarchical sharing (Round 11 Phase 4, first part)
+Patch `packaging/xpu/patches/0020-runtime-single-flight/` (default OFF, env `SERVING_SF_TOKENS`). A new request that opens a session and whose prompt shares >= N tokens MORE than the prefix cache already provides with an in-flight prefill owner is parked in the control inbox (like a preparing request) and released when the owner's prompt-end checkpoint is published; `finalize`/vanished owner -> ownership transfer (the first released waiter re-gates and becomes the owner); timeout -> proceed alone; cancelled waiters are rejected normally. Gate decisions use a "gain over what completed owners already cached" rule, so siblings wait for their group owner but not for unrelated owners that share only the root.
+Not yet done in this patch (honest list): block-level refcounts / copy-on-write inside the cache (still the owner bitset), VRAM-aware admission, agent-local sliding KV beyond the existing layer-aware layout, KV reclaim on cancel beyond existing session close, GPU utilisation measurement.
+
+## Results (1 run per point; official sampling in the benchmarks, greedy in the robustness test)
+| workload | no sharing (independent) | cache on, burst, no single-flight | runtime single-flight |
+|---|---|---|---|
+| 8 agents, 8K shared + 0.5K unique (`sf_native.jsonl`) | 215 s | 215 s | **30.7 s** (prefilled 11,876 tokens) |
+| hierarchical: 4 groups x 3 children, 6K root + 2K document per group (`hier.jsonl`) | 378 s | 379 s | **37.7 s** with `-prefix_capture_slots 4` (prefilled 14,219 vs ideal 14,480), 51.7 s with 2 capture slots (prefilled 18,467: 2 group owners had no capture lane, their children re-prefilled the document after an ownership transfer) |
+Peak VRAM 19.1 GiB (single-flight) vs 20.8 GiB (no single-flight).
+## Robustness (`sf_robust.py`, greedy, 4 agents sharing 7K tokens, followers compared with a feature-off reference run)
+* normal release: 4/4 identical text, 3 followers reused 6,501 tokens; owner cancelled during prefill: **ownership transferred** (3 transfers, one new owner, followers released) and all 3 followers completed; text identical in 2/3 (twice, reproducible); the third differs at char 111 on a near-tie ("Need" vs "Probably") - same class as the earlier near-tie: the checkpoint donor was a different owner whose last prefill chunk had a different composition (row-count dependent GEMM kernels), not verified with logits here; timeout release (2 s): 3 timeouts, followers prefilled alone, 4/4 identical.
+* Not tested yet: OOM during an owner's prefill, owner failure after publication, fork failure, cancel of a parked waiter under load, many concurrent owners at the lane limit beyond the 12-agent run.

@@ -1,0 +1,191 @@
+--- /data/xe2work/r3/serving_runtime.cpp.pre_sf	2026-12-28 16:50:06.288504474 +0000
++++ /data/xe2work/executorch/extension/llm/serving/serving_runtime.cpp	2026-12-28 17:06:34.712770850 +0000
+@@ -10,7 +10,9 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <chrono>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cmath>
+ #include <condition_variable>
+ #include <deque>
+@@ -220,6 +222,13 @@
+   bool queued = false;
+   // A preparing request remains in the admission inbox as a same-key barrier.
+   bool preparing = false;
++  // Runtime-native single-flight prefill gate (env SERVING_SF_TOKENS): a request whose prompt shares a long prefix with an in-flight
++  // prefill owner is parked in the inbox (like preparing) until the owner's prompt-end checkpoint exists.
++  bool sf_parked = false;
++  bool sf_seen = false;    // prepare_text already ran; do not prepare again after a park
++  bool sf_passed = false;  // gate decided: run now
++  RequestId sf_wait_owner = 0;
++  std::chrono::steady_clock::time_point sf_since{};
+   std::shared_ptr<RequestState> next_capture;
+   Delivery delivery = Delivery::Streaming;
+   bool sink_ok = true;
+@@ -1260,6 +1269,67 @@
+     cv_.notify_one();
+   }
+ 
++  // ---- runtime-native single-flight (sf_*_locked helpers need mutex_ held) ----
++  struct SfEntry {
++    RequestId owner;
++    std::shared_ptr<std::vector<batching::Token>> tokens;
++  };
++  static bool sf_flatten(const batching::PrefixIdentity& id, std::vector<batching::Token>& out) {
++    for (const auto& sp : id.spans) {
++      const auto* t = std::get_if<batching::TokenSpan>(&sp);
++      if (!t || !t->tokens || t->offset + t->size > t->tokens->size()) return false;
++      out.insert(out.end(), t->tokens->begin() + t->offset, t->tokens->begin() + t->offset + t->size);
++    }
++    return true;
++  }
++  void sf_log(const char* what, RequestId a, RequestId b) {
++    if (sf_log_) std::fprintf(stderr, "[single_flight] %s req %lld owner %lld (parked %zu transfers %zu timeouts %zu)\n", what, (long long)a, (long long)b, sf_parked_n_, sf_transfers_, sf_timeouts_);
++  }
++  // Returns true when `request` must be parked behind an in-flight owner; otherwise registers it as an owner (or lets it pass).
++  bool sf_gate_locked(const Request& request) {
++    if (!sf_min_tokens_ || request->sf_passed || !request->text || !request->text->prompt) return false;
++    std::vector<batching::Token> toks;
++    if (!sf_flatten(*request->text->prompt, toks) || toks.size() < sf_min_tokens_) { request->sf_passed = true; return false; }
++    auto common = [&](const std::vector<batching::Token>& o) { std::size_t c = 0, m = std::min(o.size(), toks.size()); while (c < m && o[c] == toks[c]) ++c; return c; };
++    // Reuse already available from completed owners (their checkpoints are in the prefix cache), so only a DEEPER in-flight prefix is worth waiting for
++    // (hierarchical sharing: siblings wait for their group owner, not for unrelated owners that only share the root).
++    std::size_t cached = 0;
++    for (const auto& d : sf_done_prompts_) cached = std::max(cached, common(*d));
++    std::size_t best = 0; RequestId best_owner = 0;
++    for (auto it = sf_entries_.begin(); it != sf_entries_.end();) {
++      if (!requests_.count(it->owner) && !sf_done_.count(it->owner)) { sf_done_[it->owner] = false; it = sf_entries_.erase(it); continue; }  // owner vanished
++      if (sf_done_.count(it->owner)) { it = sf_entries_.erase(it); continue; }
++      const std::size_t c = common(*it->tokens);
++      if (c > best) { best = c; best_owner = it->owner; }
++      ++it;
++    }
++    if (best_owner && best >= cached + sf_min_tokens_) {
++      request->sf_parked = true; request->sf_seen = true; request->sf_wait_owner = best_owner; request->sf_since = std::chrono::steady_clock::now(); ++sf_parked_n_; sf_log("park", request->id, best_owner);
++      return true;
++    }
++    sf_entries_.push_back({request->id, std::make_shared<std::vector<batching::Token>>(std::move(toks))}); request->sf_seen = true; request->sf_passed = true; sf_log("own", request->id, request->id);
++    return false;
++  }
++  // mutex_ held (runnable_command): may a parked request run now? sf_passed=true: proceed (cache hit expected); false: re-gate (ownership transfer).
++  bool sf_ready_locked(const Request& request) {
++    const auto owner = request->sf_wait_owner; const auto d = sf_done_.find(owner);
++    if (d != sf_done_.end()) { request->sf_passed = false; if (!d->second) ++sf_transfers_; request->sf_parked = false; sf_log(d->second ? "release" : "transfer", request->id, owner); return true; }
++    if (!requests_.count(owner)) { sf_done_[owner] = false; request->sf_passed = false; ++sf_transfers_; request->sf_parked = false; sf_log("transfer(owner gone)", request->id, owner); return true; }
++    if (std::chrono::steady_clock::now() - request->sf_since > std::chrono::milliseconds(sf_timeout_ms_)) { request->sf_passed = true; ++sf_timeouts_; request->sf_parked = false; sf_log("timeout", request->id, owner); return true; }
++    return false;
++  }
++  void sf_mark_done(RequestId owner, bool success) {  // mutex_ NOT held
++    if (!sf_min_tokens_) return;
++    {
++      std::lock_guard<std::mutex> lock(mutex_);
++      if (!sf_done_.count(owner)) {
++        sf_done_[owner] = success; if (sf_done_.size() > 8192) sf_done_.clear();
++        if (success) for (const auto& e : sf_entries_) if (e.owner == owner) { sf_done_prompts_.push_back(e.tokens); if (sf_done_prompts_.size() > 16) sf_done_prompts_.pop_front(); break; }
++      }
++    }
++    cv_.notify_one();
++  }
++
+   void finish_capture(const Request& request) {
+     if (!request->text || !request->text->capture_lane) {
+       return;
+@@ -1271,7 +1341,7 @@
+   }
+ 
+   void generate(const Request& request) {
+-    if (request->text) {
++    if (request->text && !request->sf_seen) {
+       LifecycleResult error;
+ #if ET_HAS_EXCEPTIONS
+       try {
+@@ -1311,6 +1381,9 @@
+                : "session is unavailable; reset first"});
+       return;
+     }
++    if (opening && sf_min_tokens_ && sf_gate_locked(request)) {
++      return;  // parked behind the in-flight owner; stays in the inbox like a preparing request
++    }
+     if (opening) {
+       if (sessions_.size() == config_.max_sessions) {
+         lock.unlock();
+@@ -1511,6 +1584,8 @@
+ 
+   void finalize(const Request& request) {
+     finish_capture(request);
++    // An owner that finishes without having published a checkpoint (error/cancel before prefill ended) transfers ownership; sf_mark_done keeps the first verdict.
++    sf_mark_done(request->id, request->text && request->text->terminal.stats.completion_tokens > 0);
+     const SessionKey key = request->request.key
+         ? SessionKey(*request->request.key)
+         : SessionKey(request->id);
+@@ -1796,6 +1871,14 @@
+   // Scanning this bounded inbox avoids another queue or a polling wakeup.
+   auto runnable_command() {
+     for (auto it = inbox_.begin(); it != inbox_.end(); ++it) {
++      if (it->request && it->request->sf_parked) {
++        if (!it->key.empty() &&
++            std::any_of(it + 1, inbox_.end(), [&](const Command& later) { return is_fence(later) && later.key == it->key; })) {
++          it->request->cancelled.store(true);
++        }
++        if (it->request->cancelled.load()) { it->request->sf_parked = false; it->request->sf_passed = true; }
++        else if (!sf_ready_locked(it->request)) continue;
++      }
+       if (it->request && it->request->preparing) {
+         // A later fence can interrupt decode without overtaking this request.
+         if (!it->key.empty() &&
+@@ -1833,12 +1916,17 @@
+       Request capture;
+       {
+         std::unique_lock<std::mutex> lock(mutex_);
+-        cv_.wait(lock, [this] {
++        auto ready = [this] {
+           return pending_captures_ || !finalizers_.empty() ||
+               runnable_command() != inbox_.end() ||
+               (lifecycle_ != Lifecycle::Running && inbox_.empty() &&
+                requests_.empty() && !retiring_);
+-        });
++        };
++        if (sf_min_tokens_) {
++          while (!cv_.wait_for(lock, std::chrono::milliseconds(100), ready)) {}
++        } else {
++          cv_.wait(lock, ready);
++        }
+         if (pending_captures_) {
+           capture = std::move(pending_captures_);
+           pending_captures_ = std::move(capture->next_capture);
+@@ -1859,8 +1947,10 @@
+       if (capture) {
+         if (capture->text->capture_lane) {
+           finish_capture(capture);
++          sf_mark_done(capture->id, true);
+         } else {
+           collect_capture(capture);
++          sf_mark_done(capture->id, true);
+           capture_lanes_used_.fetch_sub(1);
+           checkpoint_lane_busy_.store(false);
+         }
+@@ -1873,7 +1963,7 @@
+       if (!command.processed) {
+         if (command.operation == Operation::Generate) {
+           generate(command.request);
+-          if (command.request->preparing) {
++          if (command.request->preparing || command.request->sf_parked) {
+             {
+               std::lock_guard<std::mutex> lock(mutex_);
+               inbox_.insert(inbox_.begin() + command_index, std::move(command));
+@@ -2047,6 +2137,13 @@
+   Request pending_captures_;
+   Request pending_captures_tail_;
+   RequestId active_preparation_ = 0;
++  std::size_t sf_min_tokens_ = [] { const char* v = std::getenv("SERVING_SF_TOKENS"); return v ? static_cast<std::size_t>(std::atoll(v)) : std::size_t(0); }();
++  std::uint64_t sf_timeout_ms_ = [] { const char* v = std::getenv("SERVING_SF_TIMEOUT_MS"); return v ? static_cast<std::uint64_t>(std::atoll(v)) : std::uint64_t(600000); }();
++  bool sf_log_ = std::getenv("SERVING_SF_LOG") != nullptr;
++  std::vector<SfEntry> sf_entries_;
++  std::unordered_map<RequestId, bool> sf_done_;
++  std::deque<std::shared_ptr<std::vector<batching::Token>>> sf_done_prompts_;
++  std::size_t sf_parked_n_ = 0, sf_transfers_ = 0, sf_timeouts_ = 0;
+   std::condition_variable preparation_cv_;
+   std::thread preparer_;
+   std::condition_variable dispatch_cv_;
