@@ -1,0 +1,10 @@
+import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
+fig,ax=plt.subplots(1,3,figsize=(12,3.6))
+ax[0].bar(["baseline\n(no guard)","candidate\n(guard)"],[24,0],color=["#c0504d","#2ca02c"]); ax[0].set_title("Rewind guard: KV violations after 3 over-margin rewinds",fontsize=8.5); ax[0].set_ylabel("violations")
+for i,v in enumerate([24,0]): ax[0].text(i,v+0.4,str(v),ha="center")
+ax[1].bar(["fault-free","2 faults","4 faults","DFlash\n3 faults"],[1,1,1,1],color="#2ca02c"); ax[1].set_ylim(0,1.4); ax[1].set_yticks([0,1]); ax[1].set_yticklabels(["differs","byte-identical\nto fault-free"],fontsize=8)
+for i,l in enumerate([0,2,4,3]): ax[1].text(i,1.05,f"ladder x{l}",ha="center",fontsize=8)
+ax[1].set_title("Compute-buffer release: greedy text vs fault-free",fontsize=8.5)
+ax[2].bar(["cache 0","cache 8"],[0,5620],color=["#999","#1f77b4"]); ax[2].set_ylabel("reused prompt tokens (requests 2-3)"); ax[2].set_title("prefix_cache_entries 8: text identical 3/3; reuse",fontsize=8.5)
+plt.suptitle("Phase 7 regression, pre- and post-merge identical: 0 implementation failures; 1 environment failure (VRAM held by killed run) rerun once",fontsize=9); plt.tight_layout()
+for e in ("png","svg"): plt.savefig("docs/img/xe2_bline/phase7_regression_results.%s"%e,dpi=120)
