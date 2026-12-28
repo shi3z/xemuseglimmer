@@ -1,0 +1,12 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set=0, binding=0) uniform sampler2D tex_nearest;        // sampler: NEAREST, unnormalizedCoordinates = false
+layout(set=0, binding=1) buffer OutFetch { vec2 o_fetch[]; };  // texelFetch (no sampler state involved)
+layout(set=0, binding=2) buffer OutSamp  { vec2 o_samp[]; };   // texture() through the nearest sampler
+layout(push_constant) uniform PC { int W; int H; } pc;
+void main() {
+  uint i = gl_GlobalInvocationID.x; if (i >= uint(pc.W * pc.H)) return;
+  int x = int(i) % pc.W, y = int(i) / pc.W;
+  o_fetch[i] = texelFetch(tex_nearest, ivec2(x, y), 0).rg;
+  o_samp[i]  = texture(tex_nearest, (vec2(x, y) + 0.5) / vec2(pc.W, pc.H)).rg;
+}
