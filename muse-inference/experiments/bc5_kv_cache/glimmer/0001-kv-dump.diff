@@ -1,0 +1,61 @@
+--- /data/xe2work/r3/GgmlExecutor.cpp.pre_kvdump	2026-12-28 22:33:01.346457514 +0000
++++ backends/native/runtime/engine/ggml/GgmlExecutor.cpp	2026-12-28 22:33:22.955720684 +0000
+@@ -560,6 +560,58 @@
+       kv_cache_.cells->end_step();
+     }
+     executed_ = true;
++    kv_dump_if_requested();
++  }
++
++  // Research-only, default OFF (env KV_DUMP_DIR): when the file $KV_DUMP_DIR/go exists at the end of an execute(), write the first
++  // KV_DUMP_ROWS rows of every non-ring KV layer as fp16 ([head][row][dim]) plus manifest.txt, then remove `go`. Used by experiments/bc5_kv_cache.
++  void kv_dump_if_requested() {
++    static const char* dir = std::getenv("KV_DUMP_DIR");
++    if (dir == nullptr || !kv_cache_) return;
++    const std::string go = std::string(dir) + "/go";
++    if (::access(go.c_str(), F_OK) != 0) return;
++    ::unlink(go.c_str());
++    const auto& storage = kv_cache_.pool().storage();
++    if (!storage) return;
++    const char* re = std::getenv("KV_DUMP_ROWS");
++    const int64_t want = re ? std::atoll(re) : 4096;
++    const char* me = std::getenv("KV_DUMP_MAX_MB");
++    const double max_mb = me ? std::atof(me) : 900.0;
++    double written_mb = 0;
++    std::FILE* man = std::fopen((std::string(dir) + "/manifest.txt").c_str(), "w");
++    if (man == nullptr) return;
++    std::fprintf(man, "# layer window ring type ne0(head_dim) n_kv_heads rows_dumped capacity_rows\n");
++    for (size_t li = 0; li < storage->layers.size(); ++li) {
++      const GgmlKvPool::Layer& L = storage->layers[li];
++      if (L.ring) continue;
++      for (int which = 0; which < 2; ++which) {
++        ggml_tensor* t = which == 0 ? L.k : L.v;
++        const int64_t rows = std::min<int64_t>(want, t->ne[1]);
++        const double mb = static_cast<double>(rows) * t->ne[0] * t->ne[2] * 2 / 1048576.0;
++        if (written_mb + mb > max_mb) { std::fprintf(man, "# stopped at layer %zu: size cap\n", li); std::fclose(man); return; }
++        const ggml_type_traits* tr = ggml_get_type_traits(t->type);
++        std::vector<uint8_t> raw(static_cast<size_t>(rows) * t->nb[1]);
++        std::vector<float> f(static_cast<size_t>(t->ne[0]));
++        std::vector<ggml_fp16_t> out(static_cast<size_t>(rows) * t->ne[0]);
++        const std::string path = std::string(dir) + "/L" + std::to_string(li) + (which == 0 ? "_k.f16" : "_v.f16");
++        std::FILE* fo = std::fopen(path.c_str(), "wb");
++        if (fo == nullptr) continue;
++        for (int64_t h = 0; h < t->ne[2]; ++h) {
++          ggml_backend_tensor_get(t, raw.data(), static_cast<size_t>(h) * t->nb[2], raw.size());
++          for (int64_t r = 0; r < rows; ++r) {
++            const uint8_t* rp = raw.data() + static_cast<size_t>(r) * t->nb[1];
++            if (t->type == GGML_TYPE_F16) { std::memcpy(&out[r * t->ne[0]], rp, t->ne[0] * 2); }
++            else if (t->type == GGML_TYPE_F32) { for (int64_t d = 0; d < t->ne[0]; ++d) out[r * t->ne[0] + d] = ggml_fp32_to_fp16(reinterpret_cast<const float*>(rp)[d]); }
++            else { tr->to_float(rp, f.data(), t->ne[0]); for (int64_t d = 0; d < t->ne[0]; ++d) out[r * t->ne[0] + d] = ggml_fp32_to_fp16(f[d]); }
++          }
++          std::fwrite(out.data(), 2, out.size(), fo);
++        }
++        std::fclose(fo); written_mb += mb;
++        std::fprintf(man, "%zu %d %d %s %lld %lld %lld %lld %s\n", li, L.window, L.ring ? 1 : 0, ggml_type_name(t->type), (long long)t->ne[0], (long long)t->ne[2], (long long)rows, (long long)t->ne[1], which == 0 ? "k" : "v");
++      }
++    }
++    std::fclose(man);
++    std::fprintf(stderr, "[kv_dump] wrote %.1f MiB to %s\n", written_mb, dir);
+   }
+ 
+   void get_output(size_t i, void* data, size_t numel, ScalarType dst_dtype)

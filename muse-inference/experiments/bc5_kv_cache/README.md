@@ -34,11 +34,36 @@ Storage cost per value includes FP16 side data (scale: 16/G bits, asym scale+min
 | int4 sym channel G64 | 4.25 | 3.76x | 66,606 | 9.14 | 0.008 |
 Figures: `figs/phase1_attn_error_vs_bits.png/.svg` (attention-output error vs bits, all layouts/groups), `figs/phase1_kl.png/.svg`.
 
+## Phase 1c: review follow-up (equal-bit baselines, K/V separation, layers, more data) - measured
+Files: `ppl_eval2.py`, `layerwise.py`, `results/phase1c_*.csv`, `figs/phase1c_*.png/.svg`. Note: the docs corpus now contains more files than in Phase 1 (the repo grew), so absolute PPL differs from the table above (28.9 vs 9.5); compare only inside one table. Corpora: `docs` (6 x 1024 tokens) and `code` (repo Python/patch sources, 4 x 1024). Mean +- SD over sequences (not a confidence interval).
+
+**Equal-bit comparison (token layout), logits KL vs unquantised KV:**
+| config | bpv | docs KL (6 seq) | code KL (4 seq) | docs dPPL | code dPPL |
+|---|---|---|---|---|---|
+| INT8 G64 | 8.25 | 0.0004 | 0.0003 | -0.006 | +0.001 |
+| INT4 asym G256 | 4.12 | 0.037+-0.013 | 0.032+-0.005 | +0.53 | +0.15 |
+| INT4 asym G128 | 4.25 | 0.028+-0.007 | 0.024+-0.004 | +0.51 | +0.08 |
+| INT4 sym G64 | 4.25 | 0.185+-0.056 | 0.244+-0.041 | +4.42 | +1.66 |
+| INT4 asym G64 | 4.50 | 0.023+-0.008 | 0.020+-0.005 | +0.52 | +0.08 |
+| BC5 SNORM, per-tensor scale | 4.00 | 0.047+-0.022 | 0.037+-0.008 | +0.63 | +0.17 |
+| BC5 UNORM, per-tensor affine | 4.00 | 0.049+-0.024 | 0.037+-0.007 | +0.94 | +0.14 |
+| BC5 SNORM + FP16 scale/64 | 4.25 | 0.046+-0.015 | 0.038+-0.005 | +1.19 | +0.12 |
+**Correction to the first report:** at equal storage, asymmetric INT4 (G128, 4.25 bpv) has a lower KL than BC5 (4.00-4.25 bpv) on both corpora (0.028 vs 0.046; 0.024 vs 0.038), and INT4-asym G256 (4.12 bpv) is also at least as good as BC5 at 4.00. BC5 beats only *symmetric* INT4. "BC5 is better than INT4" therefore does not hold in this data; it holds against the weakest INT4 variant. Differences between BC5 variants (raw vs scale) are inside the sequence-to-sequence SD. INT8's tiny deviations around the baseline (-0.006) are at noise level.
+
+**K vs V separation (docs, 3 seq, one side quantised at a time), logits KL:**
+| layout | BC5+scale64 K-only | BC5+scale64 V-only | INT4a G128 K-only | INT4a G128 V-only |
+|---|---|---|---|---|
+| token | 0.019 | 0.038 | 0.012 | 0.020 |
+| channel | **8.31** | 0.014 | **8.78** | 0.017 |
+| mixed 4x4 tile | **2.31** | 0.039 | **4.36** | 0.028 |
+Your hypothesis is supported: **V works in channel and tile layouts; K does not.** V-only channel-direction BC5 (KL 0.014) is even better than V-only token-direction (0.038) here. So a viable layout for this model is K: token-direction blocks, V: channel-direction (a 4x4 tile still costs V-only KL 0.039 for BC5 vs 0.028 INT4a).
+**Layers (`figs/phase1c_layerwise_KV.png`, 1 sequence):** the K channel-outlier ratio (max / median channel RMS) is 5-188 (V: 2-9). With K quantised channel-direction (BC5+scale64) the attention-output error is 108% in layer 0 (outlier ratio 188) and 68% in layer 15 (ratio 44), and 20-30% elsewhere; correlation between outlier ratio and K-only attention error across layers is 0.88 (n=28, one sequence, not a causal proof). Tensor nRMSE alone does NOT reveal the failure (K nRMSE 0.14 vs 0.07 in token layout), so attention/PPL-level metrics are required.
+
 ## What this does and does not show
 * **Compression:** BC5 alone is exactly 4x (4 bits/value); with an FP16 scale per 64 values it is 3.76x ("about 4x" holds only without, or with a coarse, external scale).
-* **vs INT4 at equal storage (4.25 bpv):** BC5 (+scale/64) is clearly better than symmetric INT4 (KL 0.050 vs 0.205, PPL 9.91 vs 11.51). **Asymmetric INT4 at 4.50 bpv is better than BC5 at 4.25** (KL 0.026 vs 0.050): BC5 has only 8 levels per 16 values (3-bit indices; the 4th bit/value is spent on endpoints), so the comparison depends on which INT4 variant is the baseline and on the 0.25 bpv difference.
+* **vs INT4 at equal storage:** SUPERSEDED by Phase 1c above (asymmetric INT4 at equal bits is better than BC5; only symmetric INT4 is worse). Original wording: BC5 (+scale/64) was better than symmetric INT4 (KL 0.050 vs 0.205). Asymmetric INT4 at 4.50 bpv was better than BC5 at 4.25 (KL 0.026 vs 0.050): BC5 has only 8 levels per 16 values (3-bit indices; the 4th bit/value is spent on endpoints), so the comparison depends on which INT4 variant is the baseline and on the 0.25 bpv difference.
 * **The external FP16 scale gives BC5 almost nothing:** per-block 8-bit endpoints already adapt to range. Attention error, PPL and KL are flat in group size 16..256 and the raw (per-tensor) version is as good; the scale costs 0.25 bpv (G64) for no measurable gain here. The "FP16 scale per 64 elements" variant is therefore not supported as beneficial by this data.
-* **Layout matters enormously for this model:** token-direction blocks work; channel-direction and 4x4 mixed tiles are catastrophic for both BC5 and INT4 on Qwen2.5-1.5B (PPL 30k-66k / 85). Qwen2.5 K has strong per-channel outliers, so mixing channels in one block/scale destroys the small ones. Not verified on other models.
+* **Layout matters enormously for this model (see Phase 1c for the K/V split):** for K, channel-direction and 4x4 tiles are catastrophic for BC5 and INT4 (PPL 30k-66k / 85 when both K and V were quantised); V alone is fine in those layouts. Qwen2.5 K has strong per-channel outliers, so mixing channels in one block/scale destroys the small ones. Not verified on other models.
 * RG pairing is numerically neutral when scales are separate (R and G are independent BC4 blocks); only a shared scale changes quality (slightly worse here: KL 0.064 vs 0.050).
 * Hardware-decode advantage conditions (the primary question): **not determined**. Needs an NVIDIA GPU. A possible substitute is a Vulkan compute test on the B60 (BC5 sampled image, `glslc`/`vulkaninfo` exist), which would be a different API/hardware from the brief and was not started.
 
