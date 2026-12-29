@@ -6,7 +6,7 @@ import numpy as np, torch, csv, itertools, time
 import torch.nn.functional as F
 from quant import quantize, quantize_kv_shared
 torch.set_num_threads(6)
-D, OUT = sys.argv[1:3]
+D, OUT = sys.argv[1:3]; VALID = int(sys.argv[3]) if len(sys.argv) > 3 else 2816   # valid rows = prompt tokens (2932) minus margin, multiple of 256
 man = [l.split() for l in open(f"{D}/manifest.txt") if not l.startswith("#")]
 layers = {}
 for li, win, ring, typ, hd, nkv, rows, cap, kv in man: layers.setdefault(int(li), {"win": int(win), "type": typ, "hd": int(hd), "nkv": int(nkv), "rows": int(rows)})
@@ -21,7 +21,7 @@ rows = []
 def ev(name, layout, G, fn):
     acc = {"nK": [], "nV": [], "cK": [], "cV": [], "ql_err": [], "ao_err": []}; bits = None
     for li in pick:
-        K, V = load(li, "k"), load(li, "v"); S = K.shape[0] // 256 * 256; K, V = K[:S], V[:S]
+        K, V = load(li, "k"), load(li, "v"); S = min(K.shape[0], VALID) // 256 * 256; K, V = K[:S], V[:S]   # rows beyond the prompt hold no data
         Kq, Vq, bits = fn(K, V)
         for X, Xq, t in ((K, Kq, "K"), (V, Vq, "V")):
             acc["n" + t].append((((X - Xq) ** 2).mean().sqrt() / (X ** 2).mean().sqrt()).item()); acc["c" + t].append(F.cosine_similarity(X, Xq, dim=-1).mean().item())

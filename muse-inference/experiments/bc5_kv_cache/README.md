@@ -65,7 +65,44 @@ Your hypothesis is supported: **V works in channel and tile layouts; K does not.
 * **The external FP16 scale gives BC5 almost nothing:** per-block 8-bit endpoints already adapt to range. Attention error, PPL and KL are flat in group size 16..256 and the raw (per-tensor) version is as good; the scale costs 0.25 bpv (G64) for no measurable gain here. The "FP16 scale per 64 elements" variant is therefore not supported as beneficial by this data.
 * **Layout matters enormously for this model (see Phase 1c for the K/V split):** for K, channel-direction and 4x4 tiles are catastrophic for BC5 and INT4 (PPL 30k-66k / 85 when both K and V were quantised); V alone is fine in those layouts. Qwen2.5 K has strong per-channel outliers, so mixing channels in one block/scale destroys the small ones. Not verified on other models.
 * RG pairing is numerically neutral when scales are separate (R and G are independent BC4 blocks); only a shared scale changes quality (slightly worse here: KL 0.064 vs 0.050).
-* Hardware-decode advantage conditions (the primary question): **not determined**. Needs an NVIDIA GPU. A possible substitute is a Vulkan compute test on the B60 (BC5 sampled image, `glslc`/`vulkaninfo` exist), which would be a different API/hardware from the brief and was not started.
+* Hardware-decode advantage conditions (the primary question): **not determined**. Needs an NVIDIA GPU. A Vulkan compute substitute on the B60 was later run (see the Intel Xe2 section) and is reference data for other hardware only.
+
+## Muse-Glimmer-1.5-30B real KV (measured; tensor-level only)
+Env-gated dump (`glimmer/0001-kv-dump.diff`, default OFF, experimental checkout only, NOT in main; `glimmer/dump_glimmer_kv.py`): one 2,932-token prompt (repo-independent English text, `A60k.txt` prefix), greedy, engine KV storage = FP16, 52 layers (13 global + 39 sliding-window layers stored flat), 2 KV heads x head_dim 128. Dump: 162 MiB, first 2,816 valid rows/layer evaluated, 6 global + 6 sliding layers sampled (`glimmer/eval_glimmer_kv.py`, `results/glimmer_tensor_grid.csv`).
+Limits: no real queries were dumped, so the attention number is a **proxy** (queries = the last 256 K rows of the same head), not the model's attention error; no PPL/KL on Glimmer (the engine has no BC5 KV mode; an in-engine fake-quant would need a further patch).
+| config (G64) | bpv | nRMSE K | nRMSE V | attention proxy err |
+|---|---|---|---|---|
+| INT8 token | 8.25 | 0.004 | 0.006 | 0.002 |
+| INT4 sym token | 4.25 | 0.081 | 0.110 | 0.0345 |
+| INT4 asym token | 4.50 | 0.051 | 0.079 | 0.0221 |
+| BC5 SNORM per-tensor scale, token | 4.00 | 0.070 | 0.106 | 0.0302 |
+| BC5 SNORM + FP16 scale/64, token | 4.25 | 0.072 | 0.107 | 0.0310 |
+| BC5 SNORM + FP16 scale/64, channel | 4.25 | 0.134 | 0.132 | 0.0364 |
+| BC5 SNORM + FP16 scale/64, 4x4 tile | 4.25 | 0.114 | 0.124 | 0.0361 |
+* Same ordering as Qwen: BC5 ~ between symmetric and asymmetric INT4 in error; group size / external scale changes nothing for BC5 (G16..256: nRMSE K 0.071-0.072, proxy 0.0304-0.0312).
+* Unlike Qwen2.5, **Glimmer's channel and tile layouts are not catastrophic at tensor level** (nRMSE K 0.134/0.114 vs 0.072 token; proxy 0.036 vs 0.031). Whether that stays true for real queries/PPL is not measured; the Qwen result shows tensor nRMSE alone can hide a failure.
+
+## Intel Xe2 texture-unit measurement (Vulkan compute, B60) - REFERENCE FOR OTHER HARDWARE, not the requested CUDA Phase 2
+Everything here is Intel Arc Pro B60 (Xe2), Mesa Vulkan driver, **not NVIDIA tex2D**; it says nothing about NVIDIA. The NVIDIA/CUDA Phase 2 remains NOT executed.
+**Correctness first** (`vulkan/bc5_check.c`, run on both B60s): BC5 UNORM and SNORM images (1,048,576 random texels each = random block bytes), sampled with `texelFetch` and with a NEAREST (no filtering, normalised coords at texel centres) sampler, versus the CPU reference of the D3D10 BC4 rule: max abs error 2.5e-5 (UNORM) / 6.3e-5 (SNORM), 0 texels above 1e-3 (1/255 = 3.9e-3). So the Xe2 texture unit expands BC5 per the D3D rule (SNORM -128 clamped to -127; 6-interp mode with 0/1 constants) to within fp16-class output precision, and the emulator in `bc5.py` matches it.
+**Timing** (`vulkan/bench.c`, `bench.comp`; run only while the 100-problem sweep was paused; reproducible on both B60s within a few %: `results/vulkan_bench_dev{0,1}.csv`). Every mode reads/decodes the same number of KV values (32 per 16-byte BC5 block; FP16 reads 64 B per 32 values, INT4 16 B). Median of 7 batches x 40 back-to-back dispatches, wall clock per dispatch (GPU timestamps agree within ~7%). Pattern random_block = a bijective hash over block ids (neighbouring threads hit blocks scattered over the whole working set, like sparse attention). Not measured (tools unavailable): registers, occupancy, texture throughput counter, DRAM traffic, L2 size/hit rate. Points at 1-4 MiB are launch-overhead dominated and not usable; "fits L2" vs "exceeds L2" is therefore only approximated by the working-set sweep (the L2 size of this part was not queried).
+Time for one full pass over 1 GiB of KV values (as FP16), contiguous / random-block, ms:
+| mode | stored bytes | contiguous | random-block |
+|---|---|---|---|
+| FP16 load | 1024 MiB | 2.41 (446 GB/s) | 9.55 |
+| INT4 software decode | 256 MiB | **0.63** | 9.46 |
+| BC5 software decode | 256 MiB | 1.80 | 9.47 |
+| BC5 texture unit, `texelFetch` x16 per block | 256 MiB | **6.31 (slowest)** | 17.6 |
+| BC5 texture unit, `textureGather` x8 per block | 256 MiB | 1.54 | 9.71 |
+* **BC5 hardware decode is slower than INT4 software decode in every contiguous configuration** (best BC5-HW variant 1.54 ms vs INT4 0.63 ms at 1 GiB; 0.39 vs 0.16 ms at 256 MiB). Reported as is.
+* The texelFetch-style hardware path is even slower than BC5 *software* decode (3.5x). The gather variant (8 gathers instead of 16 fetches) is 1.17x faster than software BC5 and 1.57x faster than FP16 loads for contiguous reads. Its decode correctness was not separately verified (timing-only variant); the texelFetch/nearest path is the verified one.
+* Random-block access at large working set: every mode except texelFetch collapses to the same ~9.5 ms: that is memory-request bound (16-byte blocks out of 64-byte lines), so compression gives no benefit there, and the texture path (texelFetch) is worse.
+* Caveats favouring INT4 in this micro-benchmark: the INT4 kernel uses a constant scale (no per-group FP16 scale load, which would add 0.25 bpv traffic) and a trivial decode; the kernels are not tuned (one-block-per-thread, scalar math); input bytes are random (FP16 NaN/denormal paths not controlled). BC5 hardware on this GPU was also tested only through compute shaders.
+* Conditions where the hardware decode has an advantage: none found for INT4-software as the competitor on this GPU. Against FP16 it wins only in the gather variant, contiguous, working sets >= 16 MiB-as-fp16 (e.g. 1.57x at 1 GiB), when 4x compression of the stored KV is the goal anyway.
+Figure: `figs/vulkan_bc5_decode_time.png/.svg`.
+
+## What is NOT done
+NVIDIA CUDA Phase 2 (including SASS check), Phase 3 fused attention (no real fused kernel was written; the Vulkan kernels only sum values), Phase 4 E2E (8K-256K, RULER), Sparse-Index compression, Glimmer PPL/KL, a proper BC5 encoder, L2-capacity-split measurements with counters.
 
 ## Reproduce
 ```

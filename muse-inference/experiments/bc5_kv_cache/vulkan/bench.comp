@@ -1,0 +1,38 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+// MODE 0: FP16 load (64 B per block-equivalent = 32 values)  1: INT4 sw decode (16 B nibbles, 1 scale/64 values = amortised in the 0.25bpv, scale folded as constant)
+//      2: BC5 sw decode from a buffer (16 B)            3: BC5 hw decode: texelFetch on a BC5 image (16 texels)
+layout(local_size_x = 64) in;
+layout(set=0, binding=0) uniform sampler2D tex;
+layout(set=0, binding=1) readonly buffer Data { uvec4 d[]; };
+layout(set=0, binding=2) buffer Out { float o[]; };
+layout(push_constant) uniform PC { uint nblocks; uint w_blocks; uint rnd; uint mulc; } pc;
+float bc4(uvec2 w, int t) {
+  uint e0 = w.x & 255u, e1 = (w.x >> 8) & 255u; float a = float(e0) / 255.0, b = float(e1) / 255.0;
+  int pos = 16 + 3 * t; uint k;
+  if (pos + 3 <= 32) k = (w.x >> pos) & 7u; else if (pos >= 32) k = (w.y >> (pos - 32)) & 7u; else k = ((w.x >> pos) | (w.y << (32 - pos))) & 7u;
+  if (k == 0u) return a; if (k == 1u) return b; float kk = float(k);
+  if (e0 > e1) return ((8.0 - kk) * a + (kk - 1.0) * b) / 7.0;
+  if (k < 6u) return ((6.0 - kk) * a + (kk - 1.0) * b) / 5.0; return k == 6u ? 0.0 : 1.0;
+}
+void main() {
+  uint i = gl_GlobalInvocationID.x; float acc = 0.0;
+  if (i < pc.nblocks) {
+    uint b = pc.rnd != 0u ? (i * pc.mulc) & (pc.nblocks - 1u) : i;   // nblocks is a power of two and mulc odd -> a bijection; scatters neighbouring threads over the whole working set
+#if MODE == 0
+    for (uint j = 0; j < 4u; j++) { uvec4 v = d[b * 4u + j]; for (int q = 0; q < 4; q++) { vec2 f = unpackHalf2x16(v[q]); acc += f.x + f.y; } }
+#elif MODE == 1
+    uvec4 v = d[b]; for (int q = 0; q < 4; q++) { uint w = v[q]; for (int n = 0; n < 8; n++) acc += (float((w >> (4 * n)) & 15u) - 8.0) * 0.01; }
+#elif MODE == 2
+    uvec4 v = d[b]; uvec2 r = v.xy, g = v.zw; for (int t = 0; t < 16; t++) acc += bc4(r, t) + bc4(g, t);
+#elif MODE == 4
+    vec2 uv0 = (vec2(int(b % pc.w_blocks) * 4, int(b / pc.w_blocks) * 4) + 1.0) / vec2(float(pc.w_blocks * 4u), float(textureSize(tex, 0).y));   // textureGather: 2x2 footprint of ONE channel per call -> 4 footprints x 2 channels = 8 gathers per block
+    for (int fy = 0; fy < 2; fy++) for (int fx = 0; fx < 2; fx++) { vec2 uv = uv0 + vec2(2 * fx, 2 * fy) / vec2(float(pc.w_blocks * 4u), float(textureSize(tex, 0).y)); vec4 r = textureGather(tex, uv, 0), g = textureGather(tex, uv, 1); acc += r.x + r.y + r.z + r.w + g.x + g.y + g.z + g.w; }
+#else
+    ivec2 bp = ivec2(int(b % pc.w_blocks) * 4, int(b / pc.w_blocks) * 4);
+    for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { vec2 f = texelFetch(tex, bp + ivec2(x, y), 0).rg; acc += f.x + f.y; }
+#endif
+  }
+  float s = subgroupAdd(acc);
+  if (subgroupElect()) o[gl_GlobalInvocationID.x / gl_SubgroupSize] = s;
+}
