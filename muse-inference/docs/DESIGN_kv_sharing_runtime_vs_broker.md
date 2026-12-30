@@ -45,3 +45,8 @@ Cold cache each run, same prompts, `-prefix_capture_slots` ≥ concurrent owners
 - **Capacity coupling:** each live owner holds a capture slot, so `-prefix_capture_slots` must be >= concurrent owners (hier 12 agents needed 4 slots); with 8 cache entries an LRU eviction between owner publish and follower restore is the known failure mode (8192-slot base checkpoint loss). Admission control (NOT done) must refuse to start an owner when slots/entries would be evicted before followers restore.
 - **PrefixBroker stays outside the engine.** It only orders requests (owner first) and knows task-tree semantics; correctness must not depend on it. The runtime gate is the safety net when the broker is absent or wrong. The broker remains a benchmark helper (`bench/agent_broker.py`), not engine code.
 - **Open question (not decided):** whether the gate should key on exact token-prefix hash only, or on the longest common prefix of the waiting set. Only the former is implemented.
+
+## Mandatory regression gate before any runtime change is proposed for main (added 2026-12-31)
+1. Rerun `data/xe2_regression_r10/pfx_regress.json` protocol: greedy text with `-prefix_cache_entries 0` vs `8` must stay identical, and the 2nd/3rd request must still reuse >= 5,620 prompt tokens. The gate stays default-off, so this must hold with the gate both off and on.
+2. Sampled runs are not byte-reproducible; only greedy equality counts as a pass/fail check. Near-tie divergences are reported separately with logits (not claimed as equal).
+3. Evidence rule for STATUS_MATRIX: a row may say "done" only if a raw-data file in `docs/data/` contains the quoted number; otherwise it stays "NOT done" or "measured-1x".
